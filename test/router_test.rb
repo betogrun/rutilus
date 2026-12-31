@@ -23,28 +23,28 @@ class RouterTest < Minitest::Test
   end
 
   def test_named_params_capture
-    @router.add("GET", "/games/:slug/builds/:version", :build)
+    @router.add("GET", "/posts/:slug/comments/:id", :comment)
 
-    match = @router.match("GET", "/games/mat3td/builds/0.4.2")
+    match = @router.match("GET", "/posts/hello-world/comments/42")
     refute_nil match
-    assert_equal :build, match.handler
-    assert_equal({ "slug" => "mat3td", "version" => "0.4.2" }, match.params)
+    assert_equal :comment, match.handler
+    assert_equal({ "slug" => "hello-world", "id" => "42" }, match.params)
   end
 
   def test_trailing_wildcard_capture
-    @router.add("GET", "/games/:slug/health/*path", :health_asset)
+    @router.add("GET", "/files/:bucket/*path", :asset)
 
-    nested = @router.match("GET", "/games/mat3td/health/assets/index.html")
+    nested = @router.match("GET", "/files/public/assets/app.css")
     refute_nil nested
-    assert_equal({ "slug" => "mat3td", "path" => "assets/index.html" }, nested.params)
+    assert_equal({ "bucket" => "public", "path" => "assets/app.css" }, nested.params)
 
-    empty_tail = @router.match("GET", "/games/mat3td/health/")
+    empty_tail = @router.match("GET", "/files/public/")
     refute_nil empty_tail
-    assert_equal({ "slug" => "mat3td", "path" => "" }, empty_tail.params)
+    assert_equal({ "bucket" => "public", "path" => "" }, empty_tail.params)
 
-    no_slash = @router.match("GET", "/games/mat3td/health")
+    no_slash = @router.match("GET", "/files/public")
     refute_nil no_slash
-    assert_equal({ "slug" => "mat3td", "path" => "" }, no_slash.params)
+    assert_equal({ "bucket" => "public", "path" => "" }, no_slash.params)
   end
 
   def test_all_method_matches_any_http_verb
@@ -57,7 +57,7 @@ class RouterTest < Minitest::Test
 
   def test_wildcard_in_middle_raises_argument_error
     assert_raises(ArgumentError) do
-      @router.add("GET", "/games/*slug/health", :invalid)
+      @router.add("GET", "/files/*path/meta", :invalid)
     end
   end
 end

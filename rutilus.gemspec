@@ -21,10 +21,10 @@ Gem::Specification.new do |spec|
 
   spec.metadata["homepage_uri"] = spec.homepage
   spec.metadata["source_code_uri"] = "https://github.com/betogrun/rutilus"
-  spec.metadata["changelog_uri"] = "https://github.com/betogrun/rutilus/releases"
+  spec.metadata["changelog_uri"] = "https://github.com/betogrun/rutilus/blob/main/CHANGELOG.md"
   spec.metadata["rubygems_mfa_required"] = "true"
 
-  spec.files = Dir.glob("{lib}/**/*") + %w[LICENSE README.md]
+  spec.files = Dir.glob("{lib}/**/*") + %w[CHANGELOG.md LICENSE README.md]
   spec.require_paths = ["lib"]
 
   spec.add_development_dependency "minitest", "~> 5.25"
