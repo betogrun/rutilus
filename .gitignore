@@ -4,6 +4,7 @@
 vendor/bundle/
 pkg/
 coverage/
+.cloudflare/
 runtime/cloudflare/node_modules/
 runtime/cloudflare/.wrangler/
 runtime/cloudflare/dist/

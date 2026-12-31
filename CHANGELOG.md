@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Static landing page for `rutilus.dev` in `site/index.html`.
+- Cloudflare Workers Static Assets deployment configuration in `cloudflare.config.ts` for `rutilus.dev`.
 - `CHANGELOG.md` following Keep a Changelog and Conventional Commits conventions.
 
 ### Changed
