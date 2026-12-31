@@ -4,6 +4,7 @@ import { DefaultRubyVM } from "@ruby/wasm-wasi/dist/browser";
 import rubyWasmModule from "@ruby/3.4-wasm-wasi/dist/ruby+stdlib.wasm?module";
 
 import versionRb from "../../../lib/rutilus/version.rb?raw";
+import securityRb from "../../../lib/rutilus/security.rb?raw";
 import effectRb from "../../../lib/rutilus/effect.rb?raw";
 import requestRb from "../../../lib/rutilus/request.rb?raw";
 import responseRb from "../../../lib/rutilus/response.rb?raw";
@@ -11,6 +12,9 @@ import routerRb from "../../../lib/rutilus/router.rb?raw";
 import contextRb from "../../../lib/rutilus/context.rb?raw";
 import appRb from "../../../lib/rutilus/app.rb?raw";
 import helloAppRb from "../../../examples/hello/app.rb?raw";
+
+const DEFAULT_MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
+const DEFAULT_MAX_EFFECTS = 64;
 
 type EffectStep = {
   type: "effect";
@@ -40,6 +44,13 @@ type RubyVMHandle = {
   eval: (code: string) => { toString(): string };
 };
 
+class PayloadTooLargeError extends Error {
+  constructor(limit: number) {
+    super(`Request body exceeded maximum size of ${limit} bytes`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
 function toRubyString(value: string): string {
   // Single-quoted Ruby strings never perform `#{...}` interpolation, preventing
   // accidental syntax errors and injection when passing arbitrary payloads/source.
@@ -67,6 +78,7 @@ async function getRubyVM(): Promise<{ vm: RubyVMHandle; bootMs: number; coldStar
       vm.eval("module Rutilus; class Error < StandardError; end; end");
       for (const src of [
         versionRb,
+        securityRb,
         effectRb,
         requestRb,
         responseRb,
@@ -95,6 +107,58 @@ function headersToRecord(headers: Headers): Record<string, string> {
     out[key] = value;
   });
   return out;
+}
+
+function parsePositiveInt(value: unknown, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+async function readBoundedTextBody(request: Request, maxBytes: number): Promise<string | null> {
+  if (request.method === "GET" || request.method === "HEAD") {
+    return null;
+  }
+
+  const contentLength = request.headers.get("content-length");
+  if (contentLength !== null) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new PayloadTooLargeError(maxBytes);
+    }
+  }
+
+  if (!request.body) {
+    return null;
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        throw new PayloadTooLargeError(maxBytes);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
 }
 
 async function executeEffect(
@@ -184,12 +248,13 @@ async function executeEffect(
 async function buildHttpResponse(
   step: ResponseStep | R2StreamStep,
   env: Record<string, unknown>,
-  diagnostics: Record<string, string>
+  diagnostics: Record<string, string> | null
 ): Promise<Response> {
   if (step.type === "r2_stream") {
     const bucket = env[step.binding] as R2Bucket | undefined;
     if (!bucket) {
-      return new Response(`Missing R2 binding: ${step.binding}`, { status: 500 });
+      console.error(`Missing R2 binding: ${step.binding}`);
+      return new Response("Internal Server Error", { status: 500 });
     }
     const obj = await bucket.get(step.key);
     if (!obj) {
@@ -199,15 +264,19 @@ async function buildHttpResponse(
     if (!headers.has("content-type") && obj.httpMetadata?.contentType) {
       headers.set("content-type", obj.httpMetadata.contentType);
     }
-    for (const [k, v] of Object.entries(diagnostics)) {
-      headers.set(k, v);
+    if (diagnostics) {
+      for (const [k, v] of Object.entries(diagnostics)) {
+        headers.set(k, v);
+      }
     }
     return new Response(obj.body, { status: step.status, headers });
   }
 
   const headers = new Headers(step.headers);
-  for (const [k, v] of Object.entries(diagnostics)) {
-    headers.set(k, v);
+  if (diagnostics) {
+    for (const [k, v] of Object.entries(diagnostics)) {
+      headers.set(k, v);
+    }
   }
   return new Response(step.body, {
     status: step.status,
@@ -218,12 +287,23 @@ async function buildHttpResponse(
 export default {
   async fetch(request: Request, env: Record<string, unknown>): Promise<Response> {
     const reqStart = Date.now();
+    const maxBodyBytes = parsePositiveInt(env.RUTILUS_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES);
+    const maxEffects = parsePositiveInt(env.RUTILUS_MAX_EFFECTS, DEFAULT_MAX_EFFECTS);
+    const debugHeadersEnabled = String(env.RUTILUS_DEBUG ?? "") === "1";
+
+    let body: string | null;
+    try {
+      body = await readBoundedTextBody(request, maxBodyBytes);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        return new Response("Payload Too Large", { status: 413 });
+      }
+      throw err;
+    }
+
     const { vm, bootMs, coldStart } = await getRubyVM();
     const rubyStart = Date.now();
-
     const url = new URL(request.url);
-    const hasBody = request.method !== "GET" && request.method !== "HEAD";
-    const body = hasBody ? await request.text() : null;
 
     const reqPayload = JSON.stringify({
       method: request.method,
@@ -233,33 +313,60 @@ export default {
       body,
     });
 
-    let step: Step = JSON.parse(
-      vm.eval(`$rutilus_app.start_json(${toRubyString(reqPayload)})`).toString()
-    );
-
+    let activeFiberId: string | null = null;
     let effectCount = 0;
-    while (step.type === "effect") {
-      effectCount += 1;
-      const result = await executeEffect(step.op, step.payload, env);
-      const resultJson = JSON.stringify(result ?? null);
-      step = JSON.parse(
-        vm
-          .eval(
-            `$rutilus_app.resume_json(${toRubyString(step.fiber_id)}, ${toRubyString(resultJson)})`
-          )
-          .toString()
+
+    try {
+      let step: Step = JSON.parse(
+        vm.eval(`$rutilus_app.start_json(${toRubyString(reqPayload)})`).toString()
       );
+
+      while (step.type === "effect") {
+        activeFiberId = step.fiber_id;
+        effectCount += 1;
+        if (effectCount > maxEffects) {
+          throw new Error(`Effect limit exceeded (${maxEffects} effects per request)`);
+        }
+
+        const result = await executeEffect(step.op, step.payload, env);
+        const resultJson = JSON.stringify(result ?? null);
+        step = JSON.parse(
+          vm
+            .eval(
+              `$rutilus_app.resume_json(${toRubyString(activeFiberId)}, ${toRubyString(resultJson)})`
+            )
+            .toString()
+        );
+        if (step.type !== "effect") {
+          activeFiberId = null;
+        }
+      }
+
+      const diagnostics = debugHeadersEnabled
+        ? {
+            "x-rutilus-cold-start": String(coldStart),
+            "x-rutilus-boot-ms": String(bootMs),
+            "x-rutilus-handle-ms": String(Date.now() - rubyStart),
+            "x-rutilus-total-ms": String(Date.now() - reqStart),
+            "x-rutilus-effects": String(effectCount),
+          }
+        : null;
+
+      return await buildHttpResponse(step, env, diagnostics);
+    } catch (err) {
+      console.error("[rutilus] Unhandled Worker error:", err);
+      return new Response("Internal Server Error", {
+        status: 500,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    } finally {
+      if (activeFiberId !== null) {
+        try {
+          vm.eval(`$rutilus_app.cancel_json(${toRubyString(activeFiberId)})`);
+        } catch (cancelErr) {
+          console.error("[rutilus] Failed to cancel suspended Fiber:", cancelErr);
+        }
+      }
     }
-
-    const totalMs = Date.now() - reqStart;
-    const handleMs = Date.now() - rubyStart;
-
-    return buildHttpResponse(step, env, {
-      "x-rutilus-cold-start": String(coldStart),
-      "x-rutilus-boot-ms": String(bootMs),
-      "x-rutilus-handle-ms": String(handleMs),
-      "x-rutilus-total-ms": String(totalMs),
-      "x-rutilus-effects": String(effectCount),
-    });
   },
 };

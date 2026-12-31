@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "rutilus/version"
+require_relative "rutilus/security"
 require_relative "rutilus/effect"
 require_relative "rutilus/request"
 require_relative "rutilus/response"

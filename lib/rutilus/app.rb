@@ -13,7 +13,7 @@ module Rutilus
       @router = Router.new
       @middlewares = []
       @not_found_handler = ->(c) { c.not_found }
-      @error_handler = ->(err, c) { c.text("Internal Server Error: #{err.message}", status: 500) }
+      @error_handler = ->(_err, c) { c.text("Internal Server Error", status: 500) }
       @fibers = {}
       @next_fiber_id = 0
     end
@@ -78,6 +78,17 @@ module Rutilus
       step_fiber(fiber_id, fiber, value)
     end
 
+    # Cancel and release a suspended request Fiber (e.g. when the host aborts
+    # an effect or hits a safety budget) to prevent isolate memory leaks.
+    def cancel(fiber_id)
+      !@fibers.delete(fiber_id.to_s).nil?
+    end
+
+    # Number of currently suspended request Fibers tracked by this app instance.
+    def active_fibers_count
+      @fibers.size
+    end
+
     # JSON bridge helpers for the JS/WASM edge host.
     def start_json(request_json)
       JSON.generate(start(JSON.parse(request_json)))
@@ -86,6 +97,10 @@ module Rutilus
     def resume_json(fiber_id, result_json)
       result = result_json.nil? || result_json.empty? ? nil : JSON.parse(result_json)
       JSON.generate(resume(fiber_id, result))
+    end
+
+    def cancel_json(fiber_id)
+      JSON.generate({ cancelled: cancel(fiber_id) })
     end
 
     protected

@@ -64,6 +64,12 @@ module Rutilus
       Response.r2_stream(binding: binding, key: key, status: status, headers: headers)
     end
 
+    # Safely joins an untrusted path under a fixed prefix, returning nil on
+    # traversal attempts (e.g. "..", null bytes, or backslashes).
+    def safe_path(prefix, untrusted_path)
+      Security.safe_path(prefix, untrusted_path)
+    end
+
     # --- Sans-I/O effect helpers (yield to the host via Fiber) ---------------
 
     def perform(effect)
