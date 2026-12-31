@@ -3,15 +3,19 @@
 module Rutilus
   # In-memory Sans-I/O executor for fast native CRuby tests without WASM or Wrangler.
   class TestRunner
+    DEFAULT_MAX_EFFECTS = 64
+
     attr_reader :effects
 
-    def initialize(app, handlers: {})
+    def initialize(app, handlers: {}, max_effects: DEFAULT_MAX_EFFECTS)
       @app = app
       @handlers = handlers.transform_keys(&:to_s)
+      @max_effects = Integer(max_effects)
       @effects = []
     end
 
     def request(method, path, headers: {}, body: nil, url: nil)
+      active_fiber_id = nil
       step = @app.start(
         method: method,
         path: path,
@@ -20,13 +24,23 @@ module Rutilus
         body: body
       )
 
+      effect_count = 0
       while step[:type] == "effect"
+        active_fiber_id = step[:fiber_id]
+        effect_count += 1
+        if effect_count > @max_effects
+          raise Error, "Effect limit exceeded (#{@max_effects} effects per request)"
+        end
+
         @effects << { op: step[:op], payload: step[:payload] }
         result = execute_effect(step[:op], step[:payload])
-        step = @app.resume(step[:fiber_id], result)
+        step = @app.resume(active_fiber_id, result)
+        active_fiber_id = nil unless step[:type] == "effect"
       end
 
       step
+    ensure
+      @app.cancel(active_fiber_id) if active_fiber_id
     end
 
     def get(path, **kwargs)

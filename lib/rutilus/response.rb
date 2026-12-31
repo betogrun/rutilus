@@ -8,7 +8,11 @@ module Rutilus
 
     def initialize(status: 200, headers: {}, body: "", directive: nil)
       @status = Integer(status)
-      @headers = headers.each_with_object({}) { |(k, v), acc| acc[k.to_s.downcase] = v.to_s }
+      @headers = headers.each_with_object({}) do |(k, v), acc|
+        name = validate_header_token!(k.to_s.downcase, "header name")
+        value = validate_header_token!(v.to_s, "header value")
+        acc[name] = value
+      end
       @body = body.to_s
       @directive = directive
     end
@@ -50,6 +54,16 @@ module Rutilus
           body: @body
         }
       end
+    end
+
+    private
+
+    def validate_header_token!(value, label)
+      if value.include?("\r") || value.include?("\n") || value.include?("\0")
+        raise ArgumentError, "Invalid #{label}: CR, LF, and NUL characters are not permitted"
+      end
+
+      value
     end
   end
 end

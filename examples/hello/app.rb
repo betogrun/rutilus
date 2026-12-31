@@ -4,11 +4,14 @@ require "rutilus"
 
 APP = Rutilus::App.new
 
-# Attach request identity and framework header via onion middleware.
+# Apply standard HTTP security headers by default.
+APP.use(&Rutilus::Middleware.secure_headers)
+
+# Attach request identity via onion middleware.
 APP.use do |c, nxt|
   email = c.req.header("x-user-email") || "guest"
   c.set(:user, email)
-  nxt.call.with_header("x-powered-by", "Rutilus/#{Rutilus::VERSION}")
+  nxt.call
 end
 
 APP.get "/" do |c|
@@ -53,9 +56,11 @@ end
 APP.get "/files/*path" do |c|
   path = c.req.param(:path)
   path = "index.html" if path.empty?
+  key = c.safe_path("public", path)
+  next c.not_found unless key
 
   # Zero-copy stream directly from the R2 binding in the Worker host.
-  c.r2_stream(:ASSETS, "public/#{path}")
+  c.r2_stream(:ASSETS, key)
 end
 
 APP

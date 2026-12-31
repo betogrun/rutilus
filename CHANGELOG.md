@@ -8,18 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `Rutilus::Security.safe_path` and `Context#safe_path` helpers to prevent path traversal when mapping wildcard routes to storage keys (e.g. R2).
+- `Rutilus::Middleware.secure_headers` built-in middleware for standard HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, optional `Content-Security-Policy`).
+- `App#cancel`, `App#cancel_json`, and `App#active_fibers_count` to release suspended request Fibers when a host aborts an effect.
+- Bounded request body reading (`RUTILUS_MAX_BODY_BYTES`, default `1 MiB` -> `413 Payload Too Large`) and per-request effect limits (`RUTILUS_MAX_EFFECTS`, default `64`) in the Cloudflare Worker host and `TestRunner`.
 - Cloudflare Workers runtime powered by `cf` (`cloudflare.config.ts`), Vite 8, `@cloudflare/vite-plugin`, and `@ruby/3.4-wasm-wasi` (`2.11.2`).
-- Minimal `workerd` polyfills (`FinalizationRegistry` and safe `Function` stub) and diagnostic timing headers (`x-rutilus-*`) in `runtime/cloudflare/src/`.
+- Minimal `workerd` polyfills (`FinalizationRegistry` and safe `Function` stub) and opt-in diagnostic timing headers (`RUTILUS_DEBUG=1`) in `runtime/cloudflare/src/`.
 - Live Fiber effect routes (`/effect/fetch` and `/effect/parallel`) in `examples/hello/app.rb` verified on both local `cf dev` and Cloudflare Workers Free tier.
 - Static landing page for `rutilus.dev` in `site/index.html`.
 - Cloudflare Workers Static Assets deployment configuration in `cloudflare.config.ts` for `rutilus.dev`.
 - `CHANGELOG.md` following Keep a Changelog and Conventional Commits conventions.
 
 ### Changed
+- Changed the default `Rutilus::App` error handler to return a generic `500 Internal Server Error` without exposing exception messages to clients.
+- Made `x-rutilus-*` diagnostic headers opt-in (`RUTILUS_DEBUG=1`) and ensured unhandled Worker host errors return a generic `500` response.
 - Migrated `runtime/cloudflare/` from `wrangler.jsonc` to `cf` (`cloudflare.config.ts` + `vite.config.ts`), removing the Wrangler dependency.
 - Updated examples, documentation, and unit tests to use standard web development routes (`/posts/:slug`, `/files/*path`).
 
 ### Fixed
+- Prevented CRLF and NUL header injection in `Rutilus::Response` by rejecting `\r`, `\n`, and `\0` in header names and values.
+- Prevented Fiber memory leaks in the Cloudflare Worker host by cancelling suspended Fibers in a `finally` block when an effect throws or exceeds the effect budget.
 - Escaped Ruby strings passed across the JS/WASM boundary using single-quoted Ruby literals (`toRubyString`) to prevent `#{...}` interpolation bugs and injection in request payloads and loaded Ruby sources.
 - Defined `Rutilus::Error` in the WASM VM bootstrap alongside core modules.
 

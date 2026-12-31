@@ -1,0 +1,64 @@
+# frozen_string_literal: true
+
+require "uri"
+
+module Rutilus
+  # Security helpers for safely handling untrusted request inputs.
+  module Security
+    module_function
+
+    # Safely joins an untrusted relative path under a fixed prefix (for example,
+    # an R2 bucket prefix like "public"). Returns nil if the input attempts path
+    # traversal, uses backslashes, contains null bytes, or has invalid encoding.
+    def safe_path(prefix, untrusted_path)
+      raw = untrusted_path.to_s
+      return nil if raw.include?("\0") || raw.include?("\\")
+
+      decoded = URI.decode_uri_component(raw)
+      return nil if decoded.include?("\0") || decoded.include?("\\")
+
+      segments = decoded.split("/", -1).reject(&:empty?)
+      return nil if segments.any? { |seg| seg == "." || seg == ".." }
+
+      clean_prefix = prefix.to_s.gsub(%r{\A/+|/+\z}, "")
+      return segments.join("/") if clean_prefix.empty?
+      return clean_prefix if segments.empty?
+
+      "#{clean_prefix}/#{segments.join("/")}"
+    rescue ArgumentError
+      nil
+    end
+  end
+
+  # Built-in security middlewares designed to be zero-dependency and edge-safe.
+  module Middleware
+    DEFAULT_SECURE_HEADERS = {
+      "x-content-type-options" => "nosniff",
+      "x-frame-options" => "DENY",
+      "referrer-policy" => "strict-origin-when-cross-origin"
+    }.freeze
+
+    module_function
+
+    # Returns an onion middleware proc that applies standard HTTP security headers
+    # without overwriting headers explicitly set by the route handler.
+    #
+    # Usage:
+    #   app.use(&Rutilus::Middleware.secure_headers)
+    #   app.use(&Rutilus::Middleware.secure_headers(csp: "default-src 'self'"))
+    def secure_headers(csp: nil, overrides: {})
+      headers = DEFAULT_SECURE_HEADERS.dup
+      headers["content-security-policy"] = csp if csp
+      overrides.each { |k, v| headers[k.to_s.downcase] = v.to_s }
+      frozen_headers = headers.freeze
+
+      lambda do |_c, nxt|
+        res = nxt.call
+        frozen_headers.each do |name, value|
+          res = res.with_header(name, value) unless res.header(name)
+        end
+        res
+      end
+    end
+  end
+end
