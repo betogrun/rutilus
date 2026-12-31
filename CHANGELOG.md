@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `SECURITY.md` documenting vulnerability reporting (GitHub Security Advisories), supported versions, shared responsibility, and MIT "AS IS" liability notice.
 - `Rutilus::Security.safe_path` and `Context#safe_path` helpers to prevent path traversal when mapping wildcard routes to storage keys (e.g. R2).
 - `Rutilus::Middleware.secure_headers` built-in middleware for standard HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, optional `Content-Security-Policy`).
 - `App#cancel`, `App#cancel_json`, and `App#active_fibers_count` to release suspended request Fibers when a host aborts an effect.
