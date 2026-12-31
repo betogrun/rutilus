@@ -66,6 +66,10 @@ npm run deploy   # deploy to Cloudflare Workers via cf deploy
 
 This project follows [Conventional Commits](https://www.conventionalcommits.org/) and maintains a [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) in [CHANGELOG.md](CHANGELOG.md).
 
+## Security
+
+See [SECURITY.md](SECURITY.md) for vulnerability reporting instructions and the shared security responsibility model.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
