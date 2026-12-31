@@ -10,8 +10,8 @@ Instead of coupling Ruby application code directly to JavaScript bridges or plat
 
 - **Your Ruby code is the brain:** routing, onion middleware, auth, validation, and rendering run as pure Ruby inside a `Fiber`.
 - **I/O is yielded as pure effect descriptors:** helpers like `c.d1_first(...)`, `c.kv_get(...)`, `c.fetch(...)`, and `c.parallel(...)` pause the Fiber with `Fiber.yield(effect)`.
-- **A thin host executes the I/O natively:** in production, a small TypeScript Cloudflare Worker runs `await env.DB`, `await env.KV`, `await env.ARTIFACTS`, and `Promise.all(...)`, then resumes the Fiber.
-- **Zero-copy R2 streaming:** returning `c.r2_stream(:ARTIFACTS, key)` streams large objects directly from Cloudflare R2 to the browser without copying bytes into WASM memory.
+- **A thin host executes the I/O natively:** in production, a small TypeScript Cloudflare Worker runs `await env.DB`, `await env.KV`, `await env.ASSETS`, and `Promise.all(...)`, then resumes the Fiber.
+- **Zero-copy R2 streaming:** returning `c.r2_stream(:ASSETS, key)` streams large objects directly from Cloudflare R2 to the browser without copying bytes into WASM memory.
 - **Millisecond local tests:** `Rutilus::TestRunner` runs the exact same app in native CRuby with in-memory effect handlers — no Node, no WASM, no Wrangler needed.
 
 ## Quick Example
@@ -22,7 +22,7 @@ require "rutilus"
 app = Rutilus::App.new
 
 app.use do |c, nxt|
-  c.set(:user, c.req.header("cf-access-authenticated-user-email") || "guest")
+  c.set(:user, c.req.header("x-user-email") || "guest")
   nxt.call.with_header("x-powered-by", "Rutilus")
 end
 
@@ -30,15 +30,17 @@ app.get "/" do |c|
   c.json({ framework: "Rutilus", user: c.get(:user) })
 end
 
-app.get "/games/:slug" do |c|
-  game = c.d1_first(:DB, "SELECT * FROM games WHERE slug = ?", [c.req.param(:slug)])
-  c.json(game)
+app.get "/posts/:slug" do |c|
+  post = c.d1_first(:DB, "SELECT * FROM posts WHERE slug = ?", [c.req.param(:slug)])
+  next c.not_found("Post not found") unless post
+
+  c.json(post)
 end
 
-app.get "/games/:slug/health/*path" do |c|
+app.get "/files/*path" do |c|
   path = c.req.param(:path)
   path = "index.html" if path.empty?
-  c.r2_stream(:ARTIFACTS, "games/#{c.req.param(:slug)}/health/#{path}")
+  c.r2_stream(:ASSETS, "public/#{path}")
 end
 ```
 
@@ -52,6 +54,10 @@ bundle exec rake test
 ## Cloudflare Workers Runtime
 
 See [`runtime/cloudflare/`](runtime/cloudflare/) for the thin TypeScript Worker host powered by `@ruby/3.4-wasm-wasi` and Wrangler.
+
+## Versioning & Changelog
+
+This project follows [Conventional Commits](https://www.conventionalcommits.org/) and maintains a [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

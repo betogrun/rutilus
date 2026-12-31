@@ -6,7 +6,7 @@ class AppTest < Minitest::Test
   def test_basic_routes_and_json_response
     app = Rutilus::App.new
     app.get("/") { |c| c.text("Hello Rutilus") }
-    app.get("/games/:slug") { |c| c.json({ slug: c.req.param(:slug), tab: c.req.query_param(:tab) }) }
+    app.get("/posts/:slug") { |c| c.json({ slug: c.req.param(:slug), page: c.req.query_param(:page) }) }
 
     runner = Rutilus::TestRunner.new(app)
 
@@ -16,9 +16,9 @@ class AppTest < Minitest::Test
     assert_equal "Hello Rutilus", root[:body]
     assert_equal "text/plain; charset=utf-8", root[:headers]["content-type"]
 
-    game = runner.get("/games/mat3td", url: "https://rutilus.dev/games/mat3td?tab=health")
-    assert_equal 200, game[:status]
-    assert_equal({ "slug" => "mat3td", "tab" => "health" }, JSON.parse(game[:body]))
+    post = runner.get("/posts/hello-world", url: "https://rutilus.dev/posts/hello-world?page=2")
+    assert_equal 200, post[:status]
+    assert_equal({ "slug" => "hello-world", "page" => "2" }, JSON.parse(post[:body]))
   end
 
   def test_onion_middleware_and_context_store
@@ -27,7 +27,7 @@ class AppTest < Minitest::Test
 
     app.use do |c, nxt|
       order << :before_auth
-      c.set(:user, c.req.header("cf-access-authenticated-user-email") || "anonymous")
+      c.set(:user, c.req.header("x-user-email") || "anonymous")
       res = nxt.call
       order << :after_auth
       res.with_header("x-powered-by", "Rutilus")
@@ -46,10 +46,10 @@ class AppTest < Minitest::Test
     end
 
     runner = Rutilus::TestRunner.new(app)
-    res = runner.get("/me", headers: { "Cf-Access-Authenticated-User-Email" => "alberto@whiskersanvil.com" })
+    res = runner.get("/me", headers: { "X-User-Email" => "alice@example.com" })
 
     assert_equal 200, res[:status]
-    assert_equal "hello alberto@whiskersanvil.com", res[:body]
+    assert_equal "hello alice@example.com", res[:body]
     assert_equal "Rutilus", res[:headers]["x-powered-by"]
     assert_equal %i[before_auth before_inner handler after_inner after_auth], order
   end
@@ -57,37 +57,37 @@ class AppTest < Minitest::Test
   def test_sans_io_fiber_effects_d1_kv_and_fetch
     app = Rutilus::App.new
 
-    app.get("/games/:slug") do |c|
+    app.get("/posts/:slug") do |c|
       slug = c.req.param(:slug)
-      game = c.d1_first(:DB, "SELECT * FROM games WHERE slug = ?", [slug])
-      cached_ci = c.kv_get(:CACHE, "ci:#{slug}", format: :json)
-      c.json({ game: game, ci: cached_ci })
+      post = c.d1_first(:DB, "SELECT * FROM posts WHERE slug = ?", [slug])
+      views = c.kv_get(:CACHE, "views:#{slug}", format: :json)
+      c.json({ post: post, views: views })
     end
 
     runner = Rutilus::TestRunner.new(
       app,
       handlers: {
-        d1_first: ->(p) { { "slug" => p[:params].first, "name" => "Mat3 TD" } },
-        kv_get: ->(p) { { "key" => p[:key], "status" => "passing" } }
+        d1_first: ->(p) { { "slug" => p[:params].first, "title" => "Hello Rutilus" } },
+        kv_get: ->(p) { { "key" => p[:key], "count" => 42 } }
       }
     )
 
-    res = runner.get("/games/mat3td")
+    res = runner.get("/posts/hello-world")
     assert_equal 200, res[:status]
 
     parsed = JSON.parse(res[:body])
-    assert_equal "Mat3 TD", parsed.dig("game", "name")
-    assert_equal "passing", parsed.dig("ci", "status")
+    assert_equal "Hello Rutilus", parsed.dig("post", "title")
+    assert_equal 42, parsed.dig("views", "count")
     assert_equal %w[d1_first kv_get], runner.effects.map { |e| e[:op] }
   end
 
   def test_parallel_effects
     app = Rutilus::App.new
 
-    app.get("/dashboard") do |c|
+    app.get("/feed") do |c|
       results = c.parallel(
-        ci: Rutilus::Effect.fetch(url: "https://api.github.com/repos/whiskersanvil/mat3td"),
-        metrics: Rutilus::Effect.r2_get(binding: :ARTIFACTS, key: "games/mat3td/health/metrics.json")
+        upstream: Rutilus::Effect.fetch(url: "https://api.example.com/posts"),
+        config: Rutilus::Effect.r2_get(binding: :ASSETS, key: "config/site.json")
       )
       c.json(results)
     end
@@ -96,58 +96,57 @@ class AppTest < Minitest::Test
       app,
       handlers: {
         fetch: ->(p) { { "status" => 200, "url" => p[:url] } },
-        r2_get: ->(p) { { "key" => p[:key], "hotspots" => 3 } }
+        r2_get: ->(p) { { "key" => p[:key], "theme" => "rutilus" } }
       }
     )
 
-    res = runner.get("/dashboard")
+    res = runner.get("/feed")
     assert_equal 200, res[:status]
     parsed = JSON.parse(res[:body])
-    assert_equal 200, parsed.dig("ci", "status")
-    assert_equal 3, parsed.dig("metrics", "hotspots")
+    assert_equal 200, parsed.dig("upstream", "status")
+    assert_equal "rutilus", parsed.dig("config", "theme")
     assert_equal ["parallel"], runner.effects.map { |e| e[:op] }
   end
 
   def test_zero_copy_r2_stream_directive
     app = Rutilus::App.new
 
-    app.get("/games/:slug/health/*path") do |c|
-      slug = c.req.param(:slug)
+    app.get("/files/*path") do |c|
       path = c.req.param(:path)
       path = "index.html" if path.empty?
 
-      c.r2_stream(:ARTIFACTS, "games/#{slug}/health/#{path}", headers: { "cache-control" => "private, max-age=60" })
+      c.r2_stream(:ASSETS, "public/#{path}", headers: { "cache-control" => "public, max-age=60" })
     end
 
     runner = Rutilus::TestRunner.new(app)
-    res = runner.get("/games/mat3td/health/")
+    res = runner.get("/files/")
 
     assert_equal "r2_stream", res[:type]
-    assert_equal "ARTIFACTS", res[:binding]
-    assert_equal "games/mat3td/health/index.html", res[:key]
+    assert_equal "ASSETS", res[:binding]
+    assert_equal "public/index.html", res[:key]
     assert_equal 200, res[:status]
-    assert_equal "private, max-age=60", res[:headers]["cache-control"]
+    assert_equal "public, max-age=60", res[:headers]["cache-control"]
   end
 
   def test_sub_app_mounting_and_error_handling
     sub = Rutilus::App.new
-    sub.get("/") { |c| c.text("games index") }
+    sub.get("/") { |c| c.text("posts index") }
     sub.get("/boom") { |_c| raise "kaboom" }
 
     app = Rutilus::App.new
-    app.route("/games", sub)
+    app.route("/posts", sub)
     app.not_found { |c| c.json({ error: "missing", path: c.req.path }, status: 404) }
     app.on_error { |err, c| c.json({ error: err.message }, status: 500) }
 
     runner = Rutilus::TestRunner.new(app)
 
-    assert_equal "games index", runner.get("/games")[:body]
+    assert_equal "posts index", runner.get("/posts")[:body]
 
     missing = runner.get("/unknown")
     assert_equal 404, missing[:status]
     assert_equal "/unknown", JSON.parse(missing[:body])["path"]
 
-    boom = runner.get("/games/boom")
+    boom = runner.get("/posts/boom")
     assert_equal 500, boom[:status]
     assert_equal "kaboom", JSON.parse(boom[:body])["error"]
   end
