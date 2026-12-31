@@ -1,14 +1,16 @@
-import { DefaultRubyVM } from "@ruby/wasm-wasi/dist/browser";
-import rubyWasmModule from "@ruby/3.4-wasm-wasi/dist/ruby+stdlib.wasm";
+import "./polyfills";
 
-import versionRb from "../../../lib/rutilus/version.rb";
-import effectRb from "../../../lib/rutilus/effect.rb";
-import requestRb from "../../../lib/rutilus/request.rb";
-import responseRb from "../../../lib/rutilus/response.rb";
-import routerRb from "../../../lib/rutilus/router.rb";
-import contextRb from "../../../lib/rutilus/context.rb";
-import appRb from "../../../lib/rutilus/app.rb";
-import helloAppRb from "../../../examples/hello/app.rb";
+import { DefaultRubyVM } from "@ruby/wasm-wasi/dist/browser";
+import rubyWasmModule from "@ruby/3.4-wasm-wasi/dist/ruby+stdlib.wasm?module";
+
+import versionRb from "../../../lib/rutilus/version.rb?raw";
+import effectRb from "../../../lib/rutilus/effect.rb?raw";
+import requestRb from "../../../lib/rutilus/request.rb?raw";
+import responseRb from "../../../lib/rutilus/response.rb?raw";
+import routerRb from "../../../lib/rutilus/router.rb?raw";
+import contextRb from "../../../lib/rutilus/context.rb?raw";
+import appRb from "../../../lib/rutilus/app.rb?raw";
+import helloAppRb from "../../../examples/hello/app.rb?raw";
 
 type EffectStep = {
   type: "effect";
@@ -38,14 +40,31 @@ type RubyVMHandle = {
   eval: (code: string) => { toString(): string };
 };
 
-let vmPromise: Promise<RubyVMHandle> | null = null;
+function toRubyString(value: string): string {
+  // Single-quoted Ruby strings never perform `#{...}` interpolation, preventing
+  // accidental syntax errors and injection when passing arbitrary payloads/source.
+  return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+}
 
-async function getRubyVM(): Promise<RubyVMHandle> {
+let vmPromise: Promise<{ vm: RubyVMHandle; bootMs: number }> | null = null;
+
+// Initialize the Ruby VM lazily on the first request inside the isolate.
+// CRuby calls WASI `random_get` during VM initialization to seed hash tables,
+// which Cloudflare Workers forbids in top-level global scope.
+async function getRubyVM(): Promise<{ vm: RubyVMHandle; bootMs: number; coldStart: boolean }> {
+  const coldStart = vmPromise === null;
   if (!vmPromise) {
     vmPromise = (async () => {
-      const { vm } = await DefaultRubyVM(rubyWasmModule);
+      const t0 = Date.now();
+      const { vm } = await DefaultRubyVM(rubyWasmModule, {
+        consolePrint: true,
+        env: {
+          RUBYOPT: "--disable-did_you_mean",
+        },
+      });
 
       // Load core Rutilus modules into the VM without relying on filesystem paths.
+      vm.eval("module Rutilus; class Error < StandardError; end; end");
       for (const src of [
         versionRb,
         effectRb,
@@ -60,12 +79,22 @@ async function getRubyVM(): Promise<RubyVMHandle> {
 
       // Mark "rutilus" as loaded so user apps can write `require "rutilus"`.
       vm.eval('$LOADED_FEATURES << "rutilus.rb"');
-      vm.eval(`$rutilus_app = eval(${JSON.stringify(helloAppRb)})`);
+      vm.eval(`$rutilus_app = eval(${toRubyString(helloAppRb)}, TOPLEVEL_BINDING, "examples/hello/app.rb")`);
 
-      return vm as RubyVMHandle;
+      const bootMs = Date.now() - t0;
+      return { vm: vm as RubyVMHandle, bootMs };
     })();
   }
-  return vmPromise;
+  const { vm, bootMs } = await vmPromise;
+  return { vm, bootMs, coldStart };
+}
+
+function headersToRecord(headers: Headers): Record<string, string> {
+  const out: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    out[key] = value;
+  });
+  return out;
 }
 
 async function executeEffect(
@@ -142,7 +171,7 @@ async function executeEffect(
       const text = await res.text();
       return {
         status: res.status,
-        headers: Object.fromEntries(res.headers.entries()),
+        headers: headersToRecord(res.headers),
         body: text,
       };
     }
@@ -154,7 +183,8 @@ async function executeEffect(
 
 async function buildHttpResponse(
   step: ResponseStep | R2StreamStep,
-  env: Record<string, unknown>
+  env: Record<string, unknown>,
+  diagnostics: Record<string, string>
 ): Promise<Response> {
   if (step.type === "r2_stream") {
     const bucket = env[step.binding] as R2Bucket | undefined;
@@ -169,18 +199,28 @@ async function buildHttpResponse(
     if (!headers.has("content-type") && obj.httpMetadata?.contentType) {
       headers.set("content-type", obj.httpMetadata.contentType);
     }
+    for (const [k, v] of Object.entries(diagnostics)) {
+      headers.set(k, v);
+    }
     return new Response(obj.body, { status: step.status, headers });
   }
 
+  const headers = new Headers(step.headers);
+  for (const [k, v] of Object.entries(diagnostics)) {
+    headers.set(k, v);
+  }
   return new Response(step.body, {
     status: step.status,
-    headers: step.headers,
+    headers,
   });
 }
 
 export default {
   async fetch(request: Request, env: Record<string, unknown>): Promise<Response> {
-    const vm = await getRubyVM();
+    const reqStart = Date.now();
+    const { vm, bootMs, coldStart } = await getRubyVM();
+    const rubyStart = Date.now();
+
     const url = new URL(request.url);
     const hasBody = request.method !== "GET" && request.method !== "HEAD";
     const body = hasBody ? await request.text() : null;
@@ -189,26 +229,37 @@ export default {
       method: request.method,
       url: request.url,
       path: url.pathname,
-      headers: Object.fromEntries(request.headers.entries()),
+      headers: headersToRecord(request.headers),
       body,
     });
 
     let step: Step = JSON.parse(
-      vm.eval(`$rutilus_app.start_json(${JSON.stringify(reqPayload)})`).toString()
+      vm.eval(`$rutilus_app.start_json(${toRubyString(reqPayload)})`).toString()
     );
 
+    let effectCount = 0;
     while (step.type === "effect") {
+      effectCount += 1;
       const result = await executeEffect(step.op, step.payload, env);
       const resultJson = JSON.stringify(result ?? null);
       step = JSON.parse(
         vm
           .eval(
-            `$rutilus_app.resume_json(${JSON.stringify(step.fiber_id)}, ${JSON.stringify(resultJson)})`
+            `$rutilus_app.resume_json(${toRubyString(step.fiber_id)}, ${toRubyString(resultJson)})`
           )
           .toString()
       );
     }
 
-    return buildHttpResponse(step, env);
+    const totalMs = Date.now() - reqStart;
+    const handleMs = Date.now() - rubyStart;
+
+    return buildHttpResponse(step, env, {
+      "x-rutilus-cold-start": String(coldStart),
+      "x-rutilus-boot-ms": String(bootMs),
+      "x-rutilus-handle-ms": String(handleMs),
+      "x-rutilus-total-ms": String(totalMs),
+      "x-rutilus-effects": String(effectCount),
+    });
   },
 };

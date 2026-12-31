@@ -20,6 +20,29 @@ APP.get "/" do |c|
   })
 end
 
+# Exercises Fiber.yield + resume across the JS/WASM boundary with a real HTTP fetch effect.
+APP.get "/effect/fetch" do |c|
+  upstream = c.fetch("https://rutilus.dev/", method: "HEAD")
+  c.json({
+    effect: "fetch",
+    upstream_status: upstream["status"],
+    ruby_version: RUBY_VERSION
+  })
+end
+
+# Exercises Effect.parallel (JS Promise.all) resuming a single Ruby Fiber.
+APP.get "/effect/parallel" do |c|
+  results = c.parallel({
+    home: Rutilus::Effect.fetch(url: "https://rutilus.dev/", method: "HEAD"),
+    missing: Rutilus::Effect.fetch(url: "https://rutilus.dev/nonexistent-check", method: "HEAD")
+  })
+  c.json({
+    effect: "parallel",
+    home_status: results["home"]["status"],
+    missing_status: results["missing"]["status"]
+  })
+end
+
 APP.get "/posts/:slug" do |c|
   post = c.d1_first(:DB, "SELECT * FROM posts WHERE slug = ?", [c.req.param(:slug)])
   next c.not_found("Post not found") unless post

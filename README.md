@@ -53,7 +53,14 @@ bundle exec rake test
 
 ## Cloudflare Workers Runtime
 
-See [`runtime/cloudflare/`](runtime/cloudflare/) for the thin TypeScript Worker host powered by `@ruby/3.4-wasm-wasi` and Wrangler.
+See [`runtime/cloudflare/`](runtime/cloudflare/) for the thin TypeScript Worker host powered by `@ruby/3.4-wasm-wasi`, Vite, `@cloudflare/vite-plugin`, and the `cf` CLI:
+
+```bash
+cd runtime/cloudflare
+npm install
+npm run dev      # local workerd via cf dev
+npm run deploy   # deploy to Cloudflare Workers via cf deploy
+```
 
 ## Versioning & Changelog
 
