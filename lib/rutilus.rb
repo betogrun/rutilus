@@ -1,0 +1,15 @@
+# frozen_string_literal: true
+
+require_relative "rutilus/version"
+require_relative "rutilus/effect"
+require_relative "rutilus/request"
+require_relative "rutilus/response"
+require_relative "rutilus/router"
+require_relative "rutilus/context"
+require_relative "rutilus/app"
+require_relative "rutilus/test_runner"
+
+# Rutilus is a lightweight Sans-I/O Ruby web framework for edge runtimes.
+module Rutilus
+  class Error < StandardError; end
+end

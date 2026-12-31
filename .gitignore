@@ -1,0 +1,10 @@
+*.gem
+*.rbc
+.bundle/
+vendor/bundle/
+pkg/
+coverage/
+runtime/cloudflare/node_modules/
+runtime/cloudflare/.wrangler/
+runtime/cloudflare/dist/
+.DS_Store
