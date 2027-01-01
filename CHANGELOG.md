@@ -7,13 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
 ### Added
 - Embedded the Cloudflare Workers TypeScript host (`lib/rutilus/cloudflare/`) directly inside the `rutilus` Ruby gem and added `Rutilus::RuntimeBuilder.prepare!` to auto-generate the gitignored `.rutilus/` runtime directory (`core-sources.ts`, `worker.ts`, `polyfills.ts`, `types.d.ts`, and `entry.ts`).
 - Added `rutilus new <app-name>` (`Rutilus::Generator`) to scaffold standalone Rutilus applications requiring zero separate npm framework packages and zero manual TypeScript boilerplate.
+- Extracted `Rutilus::Error` into `lib/rutilus/error.rb` so standalone CLI invocations resolve `Rutilus::Error` cleanly.
+- Added automatic `HEAD` → `GET` fallback in `Rutilus::Router` with response body suppression and `R2Bucket#head` support in `worker.ts`.
 
 ### Changed
-- Updated `Rutilus::CLI` (`dev`, `build`, `deploy`, `typecheck`) to automatically prepare `.rutilus/` from the installed gem instead of running a separate `sync-core` Node script.
-- Simplified `runtime/cloudflare/` to consume `.rutilus/worker` generated from `lib/rutilus/cloudflare/`.
+- **Breaking (`Context#erb`):** `c.erb(name)` now strictly looks up registered views and raises `Rutilus::Error` on unknown names to prevent template injection; inline ERB strings require the explicit `inline:` keyword (`c.erb(inline: "...")`).
+- Normalized route responses inside the middleware chain and routed errors through middleware recovery so `Rutilus::Middleware.secure_headers` applies to both String-returning routes and `500` error pages.
+- Updated `Rutilus::TestRunner` to JSON-roundtrip effect results for wire parity with Cloudflare Workers and to count leaf effects inside `parallel` batches against `max_effects`.
+- Updated `Rutilus::CLI` (`dev`, `build`, `deploy`, `typecheck`) to automatically prepare `.rutilus/` from the installed gem, reject unknown `new` flags, fail explicitly on invalid `RUTILUS_WORKER_DIR`, and map signal-terminated child processes to `128 + termsig`.
+- Simplified `runtime/cloudflare/` to consume `.rutilus/worker` generated from `lib/rutilus/cloudflare/` and removed legacy `site/` and root `cloudflare.config.ts` (now hosted in `betogrun/rutilus-site`).
+
+### Fixed
+- Preserved sub-app middlewares (preventing auth bypasses), error handlers, and merged/nested views when mounting sub-apps with `App#route`.
+- Eliminated Fiber leaks in `App#start_json`, `resume_json`, `step_fiber`, and `dispatch` on JSON serialization failures and `ScriptError`/`SyntaxError` exceptions, and logged default `500` errors via `warn err.full_message`.
+- Prevented isolate poisoning in `worker.ts` when Ruby VM boot fails (`vmPromise` is cleared on rejection and `getRubyVM()` runs inside the `try/catch` boundary) and validated `$rutilus_app`.
+- Eliminated unbounded memory retention in `NoopFinalizationRegistry` (`polyfills.ts`).
+- Fixed `SafeERB` compilation for postfix conditionals (`<%= "active" if current %>`), prevented `<%= h(x) %>` double-escaping, and froze `SafeString` instances against mutation.
+- Fixed `worker.ts` returning `null` response bodies for `204`, `205`, `304`, and `HEAD` responses instead of throwing `TypeError` on `""`.
+- Hardened `Rutilus::Request` URL/query parsing (lenient handling of malformed paths and scheme-relative URLs) and `Rutilus::Response` RFC 9110 header name validation before Unicode downcasing.
+- Prioritized host-bundled `$rutilus_views` in `App.new(views: "views")` so directory-configured apps work seamlessly in both native CRuby and Cloudflare Workers WASM.
+- Fixed `rutilus new` `Next steps` indentation, generated `APP.itself` to silence Ruby `-w` warnings, and pinned pre-1.0 gem requirements to patch updates (`~> 0.x.0`).
 
 ## [0.2.0] - 2026-12-31
 
@@ -54,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In-memory `Rutilus::TestRunner` for fast native CRuby unit testing.
 - Minimal Cloudflare Workers TypeScript host (`runtime/cloudflare/`) powered by `@ruby/3.4-wasm-wasi`.
 
-[Unreleased]: https://github.com/betogrun/rutilus/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/betogrun/rutilus/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/betogrun/rutilus/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/betogrun/rutilus/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/betogrun/rutilus/releases/tag/v0.1.0
