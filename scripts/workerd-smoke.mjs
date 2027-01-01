@@ -164,6 +164,7 @@ function contentType(response) {
 
 async function fetchWithTimeout(url, init = {}) {
   return fetch(url, {
+    redirect: "manual",
     ...init,
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
@@ -281,13 +282,31 @@ async function main() {
   console.log(`Starting workerd smoke test at ${baseUrl}/`);
 
   const state = startDevServer(port);
+  let cleanupPromise = null;
+  const cleanup = () => {
+    cleanupPromise ??= stopDevServer(state);
+    return cleanupPromise;
+  };
+
+  // Stop the detached dev server process group on Ctrl+C / SIGTERM.
+  const onSignal = (signal) => {
+    console.error(`Received ${signal}; stopping workerd dev server`);
+    cleanup().finally(() => {
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    });
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
   try {
     await waitUntilReachable(state, `${baseUrl}/`);
     console.log(`Server reachable at ${baseUrl}/`);
     await assertLiveContract(baseUrl);
     console.log("workerd smoke test passed");
   } finally {
-    await stopDevServer(state);
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    await cleanup();
   }
 }
 

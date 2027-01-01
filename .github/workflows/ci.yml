@@ -27,7 +27,12 @@ jobs:
       - name: Run native CRuby tests
         run: bundle exec rutilus test
       - name: Ensure the gem loads without warnings
-        run: bundle exec ruby -w -Ilib -rrutilus -e 'puts Rutilus::VERSION'
+        run: |
+          warnings="$(bundle exec ruby -w -Ilib -rrutilus -e 'puts Rutilus::VERSION' 2>&1 >/dev/null)"
+          if [ -n "$warnings" ]; then
+            echo "$warnings" >&2
+            exit 1
+          fi
 
   worker-check:
     runs-on: ubuntu-latest
