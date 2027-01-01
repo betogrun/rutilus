@@ -27,6 +27,7 @@ class GeneratorTest < Minitest::Test
         tsconfig.json
         app.rb
         views/index.html.erb
+        public/robots.txt
         test/app_test.rb
         .rutilus/core-sources.ts
         .rutilus/polyfills.ts
@@ -47,6 +48,10 @@ class GeneratorTest < Minitest::Test
       cf_config = File.read(File.join(app_dir, "cloudflare.config.ts"))
       assert_includes cf_config, 'entrypoint: "./.rutilus/entry.ts"'
       assert_includes cf_config, 'name: "my-site"'
+      assert_includes cf_config, "runWorkerFirst: false"
+
+      # Static assets must never be embedded in the Worker bundle.
+      refute_includes File.read(File.join(app_dir, ".rutilus", "entry.ts")), "robots.txt"
 
       # Load the generated app.rb in an isolated module and test its routes via TestRunner.
       sandbox = Module.new
