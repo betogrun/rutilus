@@ -3,4 +3,8 @@
 
 require "rutilus/cli"
 
-exit Rutilus::CLI.new.run(ARGV)
+begin
+  exit Rutilus::CLI.new.run(ARGV)
+rescue Interrupt
+  exit 130
+end

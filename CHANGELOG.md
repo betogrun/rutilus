@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated examples, documentation, and unit tests to use standard web development routes (`/posts/:slug`, `/files/*path`).
 
 ### Fixed
+- Handled `Interrupt` (`Ctrl+C`) cleanly in `Rutilus::CLI` and `exe/rutilus` (exiting with status `130` instead of printing a Ruby stack trace).
 - Prevented CRLF and NUL header injection in `Rutilus::Response` by rejecting `\r`, `\n`, and `\0` in header names and values.
 - Prevented Fiber memory leaks in the Cloudflare Worker host by cancelling suspended Fibers in a `finally` block when an effect throws or exceeds the effect budget.
 - Escaped Ruby strings passed across the JS/WASM boundary using single-quoted Ruby literals (`toRubyString`) to prevent `#{...}` interpolation bugs and injection in request payloads and loaded Ruby sources.
