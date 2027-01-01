@@ -10,11 +10,17 @@ module Rutilus
     # Safely joins an untrusted relative path under a fixed prefix (for example,
     # an R2 bucket prefix like "public"). Returns nil if the input attempts path
     # traversal, uses backslashes, contains null bytes, or has invalid encoding.
-    def safe_path(prefix, untrusted_path)
+    #
+    # Captures produced by `Rutilus::Router` (`Router::DecodedParam`) are already
+    # percent-decoded once and are not decoded a second time unless `decode: true`
+    # is passed explicitly.
+    def safe_path(prefix, untrusted_path, decode: nil)
       raw = untrusted_path.to_s
       return nil if raw.include?("\0") || raw.include?("\\")
 
-      decoded = URI.decode_uri_component(raw)
+      already_decoded = defined?(Router::DecodedParam) && untrusted_path.is_a?(Router::DecodedParam)
+      should_decode = decode.nil? ? !already_decoded : decode
+      decoded = should_decode ? URI.decode_uri_component(raw) : raw
       return nil if decoded.include?("\0") || decoded.include?("\\")
 
       segments = decoded.split("/", -1).reject(&:empty?)
