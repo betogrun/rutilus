@@ -103,4 +103,11 @@ class CLITest < Minitest::Test
       assert_equal [[dir, ["bundle", "exec", "rake", "test"]]], calls
     end
   end
+
+  def test_run_command_handles_ctrl_c_interrupt_cleanly
+    cli = Rutilus::CLI.new(stdout: StringIO.new, stderr: StringIO.new)
+    cli.define_singleton_method(:system) { |*_args| raise Interrupt }
+
+    assert_equal 130, cli.send(:run_command, Dir.pwd, ["true"])
+  end
 end

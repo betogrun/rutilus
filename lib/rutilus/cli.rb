@@ -125,6 +125,8 @@ module Rutilus
         system(*cmd)
         $?.nil? ? 1 : $?.exitstatus
       end
+    rescue Interrupt
+      130
     end
 
     def print_help
