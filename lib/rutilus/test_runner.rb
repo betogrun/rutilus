@@ -27,9 +27,9 @@ module Rutilus
     }.freeze
     private_constant :FAKE_OPS
 
-    D1_OPS = %w[d1_all d1_first d1_run].freeze
+    D1_READ_OPS = %w[d1_all d1_first].freeze
     BINDING_READ_OPS = %w[kv_get r2_get r2_head].freeze
-    private_constant :D1_OPS, :BINDING_READ_OPS
+    private_constant :D1_READ_OPS, :BINDING_READ_OPS
 
     # Top-level effects as yielded by the app; a parallel batch is one entry.
     attr_reader :effects
@@ -182,7 +182,7 @@ module Rutilus
       end
 
       @leaves << {
-        op: op, payload: payload, parallel: !batch_index.nil?, batch_index: batch_index,
+        op: op, payload: snapshot(payload), parallel: !batch_index.nil?, batch_index: batch_index,
         request: @request_count
       }
 
@@ -257,7 +257,7 @@ module Rutilus
         next if key.nil? || leaves.size < threshold
 
         op = leaves.first[:op]
-        hint = D1_OPS.include?(op) ? "batch into one query (e.g. WHERE ... IN) or use c.parallel" : "batch with c.parallel"
+        hint = D1_READ_OPS.include?(op) ? "batch into one query (e.g. WHERE ... IN) or use c.parallel" : "batch with c.parallel"
         "N+1 detected: #{op} ran #{leaves.size} times sequentially " \
           "(#{key.last.drop(1).join(", ")}); #{hint}"
       end
@@ -268,12 +268,23 @@ module Rutilus
     def n_plus_one_signature(leaf)
       op = leaf[:op]
       payload = leaf[:payload]
-      if D1_OPS.include?(op)
+      if D1_READ_OPS.include?(op)
         [op, payload[:binding].to_s, payload[:sql].to_s.gsub(/\s+/, " ").strip]
       elsif BINDING_READ_OPS.include?(op)
         [op, payload[:binding].to_s]
       elsif op == "fetch"
         [op, url_pattern(payload[:url].to_s)]
+      end
+    end
+
+    # Deep-copy mutable payload containers and strings at record time so later
+    # in-place mutations in route code cannot alter recorded telemetry.
+    def snapshot(value)
+      case value
+      when Hash then value.transform_values { |v| snapshot(v) }
+      when Array then value.map { |v| snapshot(v) }
+      when String then value.dup
+      else value
       end
     end
 

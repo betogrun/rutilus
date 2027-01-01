@@ -174,6 +174,22 @@ class TestRunnerTest < Minitest::Test
     )
   end
 
+  def test_d1_preserves_quoted_whitespace_for_stub_matching
+    stubs = {
+      "SELECT 'a b'" => [{ "v" => 1 }],
+      "SELECT 'a  b'" => [{ "v" => 2 }]
+    }
+    result = json_for(d1: { DB: stubs }) do |c|
+      c.json([
+        c.d1_first(:DB, "SELECT 'a b'"),
+        c.d1_first(:DB, "SELECT 'a  b'"),
+        c.d1_first(:DB, "SELECT\n  'a  b'")
+      ])
+    end
+
+    assert_equal [{ "v" => 1 }, { "v" => 2 }, { "v" => 2 }], result
+  end
+
   def test_d1_unmatched_read_raises
     runner = runner_for(d1: { DB: {} }) { |c| c.json(c.d1_all(:DB, "SELECT 1")) }
 
@@ -348,12 +364,28 @@ class TestRunnerTest < Minitest::Test
   def test_n_plus_one_ignores_distinct_queries_writes_and_parallel_batches
     runner = runner_for(kv: { CACHE: {} }, d1: { DB: { /SELECT/ => [] } }) do |c|
       3.times { |i| c.kv_put(:CACHE, "k#{i}", "v") }
+      3.times { |i| c.d1_run(:DB, "INSERT INTO logs VALUES (?)", [i]) }
       %w[a b c].each { |t| c.d1_all(:DB, "SELECT * FROM #{t}") }
       c.parallel((1..5).map { |i| Rutilus::Effect.kv_get(binding: :CACHE, key: "k#{i}") })
       c.text("ok")
     end
     runner.get("/")
 
+    assert runner.assert_effects!(no_n_plus_one: true)
+  end
+
+  def test_leaf_effects_snapshot_mutable_payloads
+    runner = runner_for(d1: { DB: { /SELECT/ => [] } }) do |c|
+      sql = +"SELECT 1"
+      3.times do |i|
+        c.d1_first(:DB, sql)
+        sql.replace("SELECT #{i + 2}")
+      end
+      c.text("ok")
+    end
+    runner.get("/")
+
+    assert_equal ["SELECT 1", "SELECT 2", "SELECT 3"], runner.leaf_effects.map { |e| e[:payload][:sql] }
     assert runner.assert_effects!(no_n_plus_one: true)
   end
 

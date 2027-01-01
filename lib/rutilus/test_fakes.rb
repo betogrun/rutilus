@@ -215,6 +215,8 @@ module Rutilus
       end
 
       def lookup(sql)
+        return [true, @responder[sql]] if @responder.key?(sql)
+
         flat = squish(sql)
         exact = @responder.find { |pattern, _| pattern.is_a?(String) && squish(pattern) == flat }
         match = exact || @responder.find do |pattern, _|
@@ -223,8 +225,12 @@ module Rutilus
         match ? [true, match.last] : [false, nil]
       end
 
+      # Collapse whitespace outside quoted SQL literals and identifiers so
+      # distinct quoted values (e.g. 'a b' vs 'a  b') never collide.
       def squish(sql)
-        sql.gsub(/\s+/, " ").strip
+        sql.gsub(/'(?:''|[^'])*'|"(?:""|[^"])*"|\s+/) do |token|
+          token.start_with?("'", '"') ? token : " "
+        end.strip
       end
     end
 
