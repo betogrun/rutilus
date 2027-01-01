@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Safe-by-default ERB template rendering (`Rutilus::Template` and `Context#erb`) with automatic HTML escaping for `<%= ... %>`, explicit `raw(...)` helper, layout support, and directory/hash view loading (`App.new(views: ...)`).
+- Reusable `@rutilus/cloudflare` Worker factory (`createWorker({ appSource, views, extraSources, ... })`) with bundled core Ruby sources (`scripts/sync-core.mjs`) so external apps can consume the Rutilus Cloudflare runtime cleanly.
 - `SECURITY.md` documenting vulnerability reporting (GitHub Security Advisories), supported versions, shared responsibility, and MIT "AS IS" liability notice.
 - `Rutilus::Security.safe_path` and `Context#safe_path` helpers to prevent path traversal when mapping wildcard routes to storage keys (e.g. R2).
 - `Rutilus::Middleware.secure_headers` built-in middleware for standard HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, optional `Content-Security-Policy`).

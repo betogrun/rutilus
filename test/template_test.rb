@@ -1,0 +1,83 @@
+# frozen_string_literal: true
+
+require "fileutils"
+require "tmpdir"
+require_relative "test_helper"
+
+class TemplateTest < Minitest::Test
+  def test_auto_escapes_html_by_default
+    rendered = Rutilus::Template.render(
+      "<h1><%= title %></h1><p><%= subtitle %></p>",
+      locals: { title: "<script>alert(1)</script>", subtitle: 'a & "b" \'c\'' }
+    )
+
+    assert_equal(
+      "<h1>&lt;script&gt;alert(1)&lt;/script&gt;</h1><p>a &amp; &quot;b&quot; &#39;c&#39;</p>",
+      rendered
+    )
+  end
+
+  def test_raw_helper_allows_trusted_html
+    rendered = Rutilus::Template.render(
+      "<div><%= raw(badge) %> <%= label %></div>",
+      locals: { badge: "<strong>v0.2</strong>", label: "<unsafe>" }
+    )
+
+    assert_equal "<div><strong>v0.2</strong> &lt;unsafe&gt;</div>", rendered
+  end
+
+  def test_context_erb_with_registered_views_and_layout
+    app = Rutilus::App.new(
+      views: {
+        "layouts/app.html.erb" => "<!doctype html><title><%= title %></title><main><%= yield %></main>",
+        "home.html.erb" => "<h1><%= heading %></h1>"
+      }
+    )
+
+    app.get("/") do |c|
+      c.erb(:home, locals: { title: "Rutilus", heading: "Hello <Edge>" }, layout: :"layouts/app")
+    end
+
+    runner = Rutilus::TestRunner.new(app)
+    res = runner.get("/")
+
+    assert_equal 200, res[:status]
+    assert_equal "text/html; charset=utf-8", res[:headers]["content-type"]
+    assert_equal(
+      "<!doctype html><title>Rutilus</title><main><h1>Hello &lt;Edge&gt;</h1></main>",
+      res[:body]
+    )
+  end
+
+  def test_inline_erb_rendering_and_missing_symbol_view
+    app = Rutilus::App.new
+    app.get("/inline") { |c| c.erb("<p><%= msg %></p>", locals: { msg: "ok & safe" }) }
+    app.get("/missing") { |c| c.erb(:does_not_exist) }
+    app.on_error { |err, c| c.text(err.message, status: 500) }
+
+    runner = Rutilus::TestRunner.new(app)
+
+    ok = runner.get("/inline")
+    assert_equal 200, ok[:status]
+    assert_equal "<p>ok &amp; safe</p>", ok[:body]
+
+    missing = runner.get("/missing")
+    assert_equal 500, missing[:status]
+    assert_includes missing[:body], "Template not found: :does_not_exist"
+  end
+
+  def test_load_dir_loads_nested_erb_templates
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "index.html.erb"), "<p><%= name %></p>")
+      FileUtils.mkdir_p(File.join(dir, "layouts"))
+      File.write(File.join(dir, "layouts", "main.html.erb"), "<body><%= yield %></body>")
+
+      app = Rutilus::App.new(views: dir)
+      app.get("/") { |c| c.erb(:index, locals: { name: "Rutilus" }, layout: :"layouts/main") }
+
+      res = Rutilus::TestRunner.new(app).get("/")
+      assert_equal 200, res[:status]
+      assert_equal "<body><p>Rutilus</p></body>", res[:body]
+    end
+  end
+end
