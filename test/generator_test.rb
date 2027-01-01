@@ -16,7 +16,7 @@ class GeneratorTest < Minitest::Test
 
       %w[
         .gitignore
-        mise.toml
+        .ruby-version
         Gemfile
         Rakefile
         package.json
@@ -34,6 +34,8 @@ class GeneratorTest < Minitest::Test
       ].each do |rel|
         assert File.file?(File.join(app_dir, rel)), "Expected generated file: #{rel}"
       end
+
+      assert_equal "#{RUBY_VERSION}\n", File.read(File.join(app_dir, ".ruby-version"))
 
       pkg = JSON.parse(File.read(File.join(app_dir, "package.json")))
       assert_equal "my-site", pkg["name"]

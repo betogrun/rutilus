@@ -26,7 +26,7 @@ module Rutilus
       FileUtils.mkdir_p(File.join(@target_dir, "test"))
 
       write_file(".gitignore", gitignore_content)
-      write_file("mise.toml", mise_toml_content)
+      write_file(".ruby-version", "#{RUBY_VERSION}\n")
       write_file("Gemfile", gemfile_content)
       write_file("Rakefile", rakefile_content)
       write_file("package.json", package_json_content)
@@ -71,14 +71,6 @@ module Rutilus
         vendor/bundle/
         .DS_Store
       TXT
-    end
-
-    def mise_toml_content
-      <<~TOML
-        [tools]
-        ruby = "3.4.7"
-        node = "22"
-      TOML
     end
 
     def gemfile_content
