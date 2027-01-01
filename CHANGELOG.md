@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added repeated query parameter access (`Request#queries`), lenient `application/x-www-form-urlencoded` body parsing (`Request#form`, `form_param`, `form_values`), and RFC 6265 cookie parsing (`Request#cookies`, `cookie`).
+- Added path- and method-scoped middleware (`app.use("/admin/*", method: :post)`), including relative path matching inside mounted sub-apps (`App#route`).
+- Added automatic `405 Method Not Allowed` responses with `Allow` headers (`Router#allowed_methods`, `App#method_not_allowed`) and early response termination via `Context#halt`.
+- Added ERB partials (`partial(:name, locals:)`) with automatic HTML escaping and `_name` lookup convention.
+- Added `App#routes` and the `bundle exec rutilus routes [app.rb]` CLI command.
+
+### Changed
+- Percent-decoded `:param` and `*wildcard` route captures per RFC 3986 (preserving `+`) using `Rutilus::Router::DecodedParam` so `Rutilus::Security.safe_path` does not double-decode route captures.
+
 ## [0.3.0] - 2027-01-01
 
 ### Added
