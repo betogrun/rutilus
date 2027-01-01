@@ -28,6 +28,7 @@ export interface CreateWorkerOptions {
    * root (e.g. `app/routes/greet.rb`). When present, they are written with
    * `appSource` into a virtual `/app` directory so that `require_relative`,
    * `require`, `__FILE__`, and `__dir__` behave as they do in native CRuby.
+   * `/app` is also the working directory, so relative paths resolve from it.
    */
   appFiles?: Record<string, string>;
   /** Additional Ruby files evaluated after core Rutilus modules and before appSource. */
@@ -131,6 +132,9 @@ function mountAppSources(vm: RubyVMHandle, sources: [string, string][]): void {
     vm.eval(`File.binwrite(${toRubyString(`${APP_ROOT}/${path}`)}, ${toRubyString(source)})`);
   }
   vm.eval(`$LOAD_PATH << ${toRubyString(APP_ROOT)}`);
+  // WASI starts in `/`. Relative paths such as `Dir.glob("app/routes/**/*.rb")`
+  // must resolve from the app root, as they do under `rutilus routes`.
+  vm.eval(`Dir.chdir(${toRubyString(APP_ROOT)})`);
 }
 
 function normalizeViewKey(rawKey: string): string {

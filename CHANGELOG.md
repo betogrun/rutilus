@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Added multi-file apps on Cloudflare Workers: Ruby files under `app/**/*.rb` are bundled and mounted with `app.rb` in a virtual `/app` directory, so `require_relative`, `require`, `__FILE__`, and `__dir__` work as in CRuby. Symlinks are skipped, and adding or removing a file takes effect the next time `rutilus dev|build|deploy` runs.
+- Added multi-file apps on Cloudflare Workers: Ruby files under `app/**/*.rb` are bundled and mounted with `app.rb` in a virtual `/app` directory, so `require_relative`, `require`, `__FILE__`, and `__dir__` work as in CRuby. `/app` is the working directory, so relative paths such as `Dir.glob("app/routes/**/*.rb")` resolve from the app root. Symlinks are skipped, and adding or removing a file takes effect the next time `rutilus dev|build|deploy` runs.
 - Added a `public/` directory and Workers static assets config to `rutilus new`. Files in `public/` are served by Cloudflare without booting Ruby WASM and are not part of the script bundle.
 - Added a fallback to the `APP` constant (then `$rutilus_app`) in the Worker host when the last expression of `app.rb` is not an app.
 - Added the official pure Ruby Flame SVG mark (`docs/assets/rutilus-mark.svg`) and project tagline to `README.md`.
