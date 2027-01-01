@@ -7,6 +7,9 @@ import { CORE_RUBY_SOURCES } from "./core-sources";
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
 const DEFAULT_MAX_EFFECTS = 64;
 
+// Statuses for which the Fetch API forbids a response body, even an empty one.
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
+
 export interface ExtraRubySource {
   filename: string;
   source: string;
@@ -136,6 +139,16 @@ async function readBoundedTextBody(request: Request, maxBytes: number): Promise<
   return new TextDecoder().decode(merged);
 }
 
+// Count leaf effects so a `parallel` batch cannot bypass the effect limit. An
+// empty batch counts as one effect; otherwise looping over it would never stop.
+function countEffects(op: string, payload: Record<string, unknown>): number {
+  if (op !== "parallel") return 1;
+
+  const nested = Object.values(payload.effects as Record<string, EffectStep> | EffectStep[]);
+  const total = nested.reduce((sum, e) => sum + countEffects(e.op, e.payload), 0);
+  return Math.max(1, total);
+}
+
 async function executeEffect(
   op: string,
   payload: Record<string, unknown>,
@@ -220,20 +233,39 @@ async function executeEffect(
   }
 }
 
+function plainTextResponse(body: string, status: number, method: string): Response {
+  return new Response(method === "HEAD" ? null : body, {
+    status,
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  });
+}
+
 async function buildHttpResponse(
   step: ResponseStep | R2StreamStep,
   env: Record<string, unknown>,
-  diagnostics: Record<string, string> | null
+  diagnostics: Record<string, string> | null,
+  method: string
 ): Promise<Response> {
+  const bodyless = method === "HEAD" || NULL_BODY_STATUSES.has(step.status);
+
   if (step.type === "r2_stream") {
     const bucket = env[step.binding] as R2Bucket | undefined;
     if (!bucket) {
       console.error(`Missing R2 binding: ${step.binding}`);
-      return new Response("Internal Server Error", { status: 500 });
+      return plainTextResponse("Internal Server Error", 500, method);
     }
-    const obj = await bucket.get(step.key);
+    // Only fetch object metadata when no body will be sent.
+    let obj: R2Object | null;
+    let objBody: ReadableStream | null = null;
+    if (bodyless) {
+      obj = await bucket.head(step.key);
+    } else {
+      const stored = await bucket.get(step.key);
+      obj = stored;
+      objBody = stored?.body ?? null;
+    }
     if (!obj) {
-      return new Response("Not Found", { status: 404 });
+      return plainTextResponse("Not Found", 404, method);
     }
     const headers = new Headers(step.headers);
     if (!headers.has("content-type") && obj.httpMetadata?.contentType) {
@@ -244,7 +276,7 @@ async function buildHttpResponse(
         headers.set(k, v);
       }
     }
-    return new Response(obj.body, { status: step.status, headers });
+    return new Response(objBody, { status: step.status, headers });
   }
 
   const headers = new Headers(step.headers);
@@ -253,7 +285,7 @@ async function buildHttpResponse(
       headers.set(k, v);
     }
   }
-  return new Response(step.body, {
+  return new Response(bodyless ? null : step.body, {
     status: step.status,
     headers,
   });
@@ -320,13 +352,31 @@ export function createWorker(options: CreateWorkerOptions): {
         vm.eval(
           `$rutilus_app = eval(${toRubyString(appSource)}, TOPLEVEL_BINDING, ${toRubyString(appFilename)})`
         );
+        if (vm.eval("$rutilus_app.respond_to?(:start_json)").toString() !== "true") {
+          const actual = vm.eval("$rutilus_app.class").toString();
+          throw new Error(
+            `${appFilename} must evaluate to a Rutilus::App instance (got ${actual}). ` +
+              "Make sure the app is the last expression in the file."
+          );
+        }
 
         const bootMs = Date.now() - t0;
         return { vm: vm as RubyVMHandle, bootMs };
       })();
     }
-    const { vm, bootMs } = await vmPromise;
-    return { vm, bootMs, coldStart };
+
+    const pending = vmPromise;
+    try {
+      const { vm, bootMs } = await pending;
+      return { vm, bootMs, coldStart };
+    } catch (err) {
+      // Let the next request retry instead of caching the failure for the lifetime
+      // of the isolate. The identity check protects a retry already in progress.
+      if (vmPromise === pending) {
+        vmPromise = null;
+      }
+      throw err;
+    }
   }
 
   return {
@@ -336,39 +386,32 @@ export function createWorker(options: CreateWorkerOptions): {
       const maxEffects = parsePositiveInt(env.RUTILUS_MAX_EFFECTS, defaultMaxEffects);
       const debugHeadersEnabled = String(env.RUTILUS_DEBUG ?? "") === "1";
 
-      let body: string | null;
-      try {
-        body = await readBoundedTextBody(request, maxBodyBytes);
-      } catch (err) {
-        if (err instanceof PayloadTooLargeError) {
-          return new Response("Payload Too Large", { status: 413 });
-        }
-        throw err;
-      }
-
-      const { vm, bootMs, coldStart } = await getRubyVM();
-      const rubyStart = Date.now();
-      const url = new URL(request.url);
-
-      const reqPayload = JSON.stringify({
-        method: request.method,
-        url: request.url,
-        path: url.pathname,
-        headers: headersToRecord(request.headers),
-        body,
-      });
-
+      let vm: RubyVMHandle | null = null;
       let activeFiberId: string | null = null;
       let effectCount = 0;
 
       try {
+        const body = await readBoundedTextBody(request, maxBodyBytes);
+        const boot = await getRubyVM();
+        vm = boot.vm;
+
+        const rubyStart = Date.now();
+        const url = new URL(request.url);
+        const reqPayload = JSON.stringify({
+          method: request.method,
+          url: request.url,
+          path: url.pathname,
+          headers: headersToRecord(request.headers),
+          body,
+        });
+
         let step: Step = JSON.parse(
           vm.eval(`$rutilus_app.start_json(${toRubyString(reqPayload)})`).toString()
         );
 
         while (step.type === "effect") {
           activeFiberId = step.fiber_id;
-          effectCount += 1;
+          effectCount += countEffects(step.op, step.payload);
           if (effectCount > maxEffects) {
             throw new Error(`Effect limit exceeded (${maxEffects} effects per request)`);
           }
@@ -389,23 +432,23 @@ export function createWorker(options: CreateWorkerOptions): {
 
         const diagnostics = debugHeadersEnabled
           ? {
-              "x-rutilus-cold-start": String(coldStart),
-              "x-rutilus-boot-ms": String(bootMs),
+              "x-rutilus-cold-start": String(boot.coldStart),
+              "x-rutilus-boot-ms": String(boot.bootMs),
               "x-rutilus-handle-ms": String(Date.now() - rubyStart),
               "x-rutilus-total-ms": String(Date.now() - reqStart),
               "x-rutilus-effects": String(effectCount),
             }
           : null;
 
-        return await buildHttpResponse(step, env, diagnostics);
+        return await buildHttpResponse(step, env, diagnostics, request.method);
       } catch (err) {
+        if (err instanceof PayloadTooLargeError) {
+          return plainTextResponse("Payload Too Large", 413, request.method);
+        }
         console.error("[rutilus] Unhandled Worker error:", err);
-        return new Response("Internal Server Error", {
-          status: 500,
-          headers: { "content-type": "text/plain; charset=utf-8" },
-        });
+        return plainTextResponse("Internal Server Error", 500, request.method);
       } finally {
-        if (activeFiberId !== null) {
+        if (vm !== null && activeFiberId !== null) {
           try {
             vm.eval(`$rutilus_app.cancel_json(${toRubyString(activeFiberId)})`);
           } catch (cancelErr) {

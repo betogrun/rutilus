@@ -8,8 +8,11 @@ class SecurityTest < Minitest::Test
     app.get("/secret-boom") { |_c| raise "SQLITE_ERROR: table secret_tokens missing" }
 
     runner = Rutilus::TestRunner.new(app)
-    res = runner.get("/secret-boom")
+    res = nil
+    _out, log = capture_io { res = runner.get("/secret-boom") }
 
+    # Operators still see the full error in the logs.
+    assert_includes log, "secret_tokens"
     assert_equal 500, res[:status]
     assert_equal "Internal Server Error", res[:body]
     refute_includes res[:body], "secret_tokens"
@@ -130,5 +133,115 @@ class SecurityTest < Minitest::Test
     custom_res = runner.get("/custom")
     assert_equal "SAMEORIGIN", custom_res[:headers]["x-frame-options"]
     assert_equal "nosniff", custom_res[:headers]["x-content-type-options"]
+  end
+
+  def test_serialization_failure_releases_the_suspended_fiber
+    app = Rutilus::App.new
+    app.get("/start") { |c| c.d1_all(:DB, "SELECT ?", [Float::NAN]) }
+    app.get("/resume") do |c|
+      c.kv_get(:CACHE, "ok")
+      c.kv_put(:CACHE, "k", "\xFF")
+    end
+
+    assert_raises(JSON::GeneratorError) { app.start_json(JSON.generate({ path: "/start" })) }
+    assert_equal 0, app.active_fibers_count
+
+    step = JSON.parse(app.start_json(JSON.generate({ path: "/resume" })))
+    assert_equal 1, app.active_fibers_count
+    assert_raises(JSON::GeneratorError) { app.resume_json(step["fiber_id"], "null") }
+    assert_equal 0, app.active_fibers_count
+  end
+
+  def test_script_errors_are_handled_and_release_the_fiber
+    app = Rutilus::App.new
+    app.get("/syntax") { |c| c.erb(inline: "<% if %>") }
+    app.get("/not-implemented") { |_c| raise NotImplementedError, "todo" }
+    app.on_error { |err, c| c.text(err.class.name, status: 500) }
+
+    runner = Rutilus::TestRunner.new(app)
+    assert_equal "SyntaxError", runner.get("/syntax")[:body]
+    assert_equal "NotImplementedError", runner.get("/not-implemented")[:body]
+    assert_equal 0, app.active_fibers_count
+  end
+
+  def test_fatal_exceptions_propagate_but_release_the_fiber
+    app = Rutilus::App.new
+    app.get("/overflow") do |c|
+      c.kv_get(:CACHE, "k")
+      raise SystemStackError, "stack level too deep"
+    end
+
+    step = app.start(method: "GET", path: "/overflow")
+    assert_raises(SystemStackError) { app.resume(step[:fiber_id], nil) }
+    assert_equal 0, app.active_fibers_count
+  end
+
+  def test_secure_headers_apply_to_string_results_and_error_pages
+    app = Rutilus::App.new
+    app.use(&Rutilus::Middleware.secure_headers)
+    app.get("/") { "hi" }
+    app.get("/boom") { |_c| raise "kaboom" }
+
+    runner = Rutilus::TestRunner.new(app)
+
+    ok = runner.get("/")
+    assert_equal 200, ok[:status]
+    assert_equal "hi", ok[:body]
+    assert_equal "nosniff", ok[:headers]["x-content-type-options"]
+
+    boom = nil
+    capture_io { boom = runner.get("/boom") }
+    assert_equal 500, boom[:status]
+    assert_equal "Internal Server Error", boom[:body]
+    assert_equal "DENY", boom[:headers]["x-frame-options"]
+  end
+
+  def test_parallel_effects_count_against_the_effect_limit
+    kv = Rutilus::Effect.kv_get(binding: :CACHE, key: "k")
+    app = Rutilus::App.new
+    app.get("/within") { |c| c.json(c.parallel([kv, Rutilus::Effect.parallel({ a: kv, b: kv })])) }
+    app.get("/over") { |c| c.json(c.parallel([kv, Rutilus::Effect.parallel([kv, kv, kv])])) }
+    app.get("/empty-loop") { |c| loop { c.parallel([]) } }
+
+    calls = 0
+    runner = Rutilus::TestRunner.new(app, handlers: { kv_get: ->(_) { calls += 1 } }, max_effects: 3)
+
+    assert_equal 200, runner.get("/within")[:status]
+    assert_equal 3, calls
+
+    # The batch is rejected before any of its effects run.
+    assert_raises(Rutilus::Error) { runner.get("/over") }
+    assert_equal 3, calls
+
+    assert_raises(Rutilus::Error) { runner.get("/empty-loop") }
+    assert_equal 0, app.active_fibers_count
+  end
+
+  def test_response_requires_rfc9110_header_names_and_freezes_headers
+    ["", "x bad", "x:bad", "x(bad)", "caf\u00E9"].each do |name|
+      assert_raises(ArgumentError, "Expected #{name.inspect} to be rejected") do
+        Rutilus::Response.new(headers: { name => "ok" })
+      end
+    end
+
+    res = Rutilus::Response.new(headers: { "X-Custom_1.~" => "ok" })
+    assert_equal "ok", res.header("x-custom_1.~")
+    assert_predicate res.headers, :frozen?
+    assert_predicate res.with_header("x-other", "1").headers, :frozen?
+  end
+
+  def test_erb_never_evaluates_an_untrusted_template_name
+    app = Rutilus::App.new(views: { "home" => "home" })
+    app.get("/") { |c| c.erb(c.req.query_param("page"), layout: c.req.query_param("layout")) }
+    app.on_error { |err, c| c.text(err.message, status: 500) }
+
+    runner = Rutilus::TestRunner.new(app)
+    assert_equal "home", runner.get("/?page=home")[:body]
+
+    ["page=<%25=7*6%25>", "page=home&layout=<%25=7*6%25>"].each do |query|
+      res = runner.get("/?#{query}")
+      assert_equal 500, res[:status]
+      assert_equal 'Template not found: "<%=7*6%>"', res[:body]
+    end
   end
 end

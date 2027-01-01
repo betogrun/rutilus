@@ -51,7 +51,7 @@ class TemplateTest < Minitest::Test
 
   def test_inline_erb_rendering_and_missing_symbol_view
     app = Rutilus::App.new
-    app.get("/inline") { |c| c.erb("<p><%= msg %></p>", locals: { msg: "ok & safe" }) }
+    app.get("/inline") { |c| c.erb(inline: "<p><%= msg %></p>", locals: { msg: "ok & safe" }) }
     app.get("/missing") { |c| c.erb(:does_not_exist) }
     app.on_error { |err, c| c.text(err.message, status: 500) }
 
@@ -79,5 +79,34 @@ class TemplateTest < Minitest::Test
       assert_equal 200, res[:status]
       assert_equal "<body><p>Rutilus</p></body>", res[:body]
     end
+  end
+
+  def test_postfix_conditionals_in_output_tags
+    template = '<a class="<%= "active" if current %>"></a>'
+
+    assert_equal '<a class="active"></a>', Rutilus::Template.render(template, locals: { current: true })
+    assert_equal '<a class=""></a>', Rutilus::Template.render(template, locals: { current: false })
+  end
+
+  def test_h_helper_does_not_double_escape
+    rendered = Rutilus::Template.render("<%= h(name) %>|<%= h(nil) %>", locals: { name: "<b> & co" })
+    assert_equal "&lt;b&gt; &amp; co|", rendered
+  end
+
+  def test_safe_strings_are_frozen
+    mutable = Rutilus::Template::SafeString.new("<i>")
+    safe_strings = [
+      Rutilus::Template.raw("<b>"),
+      Rutilus::Template.raw(mutable),
+      Rutilus::Template.escape("<b>"),
+      Rutilus::Template.escape(mutable),
+      Rutilus::Template.escape(nil)
+    ]
+
+    safe_strings.each do |safe|
+      assert_instance_of Rutilus::Template::SafeString, safe
+      assert_raises(FrozenError) { safe << "<script>" }
+    end
+    assert_equal "<i>", Rutilus::Template.raw(mutable)
   end
 end

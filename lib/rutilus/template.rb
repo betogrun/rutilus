@@ -18,12 +18,16 @@ module Rutilus
 
     # Marker subclass for HTML strings that have already been escaped or are
     # explicitly trusted by the caller.
+    # `Template.escape` and `Template.raw` always return frozen instances so
+    # untrusted content cannot be appended to a trusted string in place.
     class SafeString < String; end
 
     # Custom ERB compiler that wraps `<%= ... %>` outputs in `Template.escape`.
+    # The inner parentheses turn the content into a single expression, allowing
+    # postfix conditionals such as `<%= "active" if current %>`.
     class SafeCompiler < ERB::Compiler
       def add_insert_cmd(out, content)
-        out.push("#{@insert_cmd}(::Rutilus::Template.escape(#{content}))")
+        out.push("#{@insert_cmd}(::Rutilus::Template.escape((#{content})))")
       end
     end
 
@@ -67,17 +71,18 @@ module Rutilus
 
     module_function
 
+    # Escape a value for HTML. Already safe strings are never escaped twice.
     def escape(value)
-      return "" if value.nil?
-      return value if value.is_a?(SafeString)
+      return raw(value) if value.is_a?(SafeString)
 
-      value.to_s.gsub(HTML_ESCAPE_REGEX, HTML_ESCAPE_MAP)
+      raw(value.to_s.gsub(HTML_ESCAPE_REGEX, HTML_ESCAPE_MAP))
     end
 
+    # Mark a value as trusted HTML.
     def raw(value)
-      return value if value.is_a?(SafeString)
+      return value if value.is_a?(SafeString) && value.frozen?
 
-      SafeString.new(value.to_s)
+      SafeString.new(value.to_s).freeze
     end
 
     # Render an ERB template string with auto-escaping enabled.

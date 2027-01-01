@@ -24,12 +24,28 @@ module Rutilus
       )
     end
 
+    # Find the first registered route for the method and path. HEAD requests prefer
+    # an explicit HEAD route and otherwise resolve exactly like GET requests.
     def match(method, path)
       normalized_method = method.to_s.upcase
       normalized_path = normalize_path(path)
 
+      if normalized_method == "HEAD"
+        find_route(%w[HEAD], normalized_path) || find_route(%w[GET ALL], normalized_path)
+      else
+        find_route([normalized_method, "ALL"], normalized_path)
+      end
+    end
+
+    def routes
+      @routes.dup
+    end
+
+    private
+
+    def find_route(methods, normalized_path)
       @routes.each do |route|
-        next unless route.method == "ALL" || route.method == normalized_method
+        next unless methods.include?(route.method)
 
         md = route.regex.match(normalized_path)
         next unless md
@@ -43,12 +59,6 @@ module Rutilus
 
       nil
     end
-
-    def routes
-      @routes.dup
-    end
-
-    private
 
     def normalize_path(path)
       str = path.to_s

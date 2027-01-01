@@ -1,22 +1,14 @@
 // Minimal polyfills required for @ruby/wasm-wasi inside Cloudflare Workers (workerd).
 
 if (typeof globalThis.FinalizationRegistry === "undefined") {
+  // Intentionally retains nothing: keeping references to registered targets or held
+  // values would leak memory across every request served by the isolate.
   class NoopFinalizationRegistry<T> {
-    private readonly registry = new Map<T, unknown>();
-
     constructor(_cleanup: (heldValue: T) => void) {}
 
-    register(target: object, heldValue: T, unregisterToken?: object): void {
-      this.registry.set(heldValue, unregisterToken ?? target);
-    }
+    register(_target: object, _heldValue: T, _unregisterToken?: object): void {}
 
-    unregister(unregisterToken: object): boolean {
-      for (const [heldValue, token] of this.registry.entries()) {
-        if (token === unregisterToken) {
-          this.registry.delete(heldValue);
-          return true;
-        }
-      }
+    unregister(_unregisterToken: object): boolean {
       return false;
     }
   }

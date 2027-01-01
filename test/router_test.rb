@@ -60,4 +60,17 @@ class RouterTest < Minitest::Test
       @router.add("GET", "/files/*path/meta", :invalid)
     end
   end
+
+  def test_head_falls_back_to_get_but_prefers_explicit_head_route
+    @router.add("GET", "/page", :get_page)
+    @router.add("GET", "/both", :get_both)
+    @router.add("HEAD", "/both", :head_both)
+    @router.add("POST", "/form", :post_form)
+    @router.add("ALL", "/*rest", :catch_all)
+
+    assert_equal :head_both, @router.match("HEAD", "/both").handler
+    assert_equal :get_page, @router.match("head", "/page").handler
+    assert_equal :catch_all, @router.match("HEAD", "/form").handler
+    assert_equal :get_both, @router.match("GET", "/both").handler
+  end
 end

@@ -11,23 +11,23 @@ module Rutilus
     def self.from_h(hash)
       data = hash.transform_keys(&:to_sym)
       raw_url = data[:url].to_s
-      uri = raw_url.empty? ? nil : URI.parse(raw_url)
+      raw_path = data[:path].to_s
+      url_path, url_query = split_target(raw_url)
+      path, path_query = split_target(raw_path)
 
-      path = data[:path] || (uri ? uri.path : "/")
-      path = "/" if path.nil? || path.empty?
+      path = url_path if path.empty?
+      path = "/" if path.empty?
 
       query =
         if data[:query].is_a?(Hash)
           data[:query].transform_keys(&:to_s)
-        elsif uri && uri.query
-          URI.decode_www_form(uri.query).to_h
         else
-          {}
+          parse_query(url_query.empty? ? path_query : url_query)
         end
 
       new(
         method: (data[:method] || "GET").to_s.upcase,
-        url: raw_url.empty? ? path : raw_url,
+        url: [raw_url, raw_path, path].find { |candidate| !candidate.empty? },
         path: path,
         headers: data[:headers] || {},
         query: query,
@@ -35,6 +35,33 @@ module Rutilus
         body: data[:body]
       )
     end
+
+    # Split a URL or request path into its path and raw query string. This is
+    # deliberately lenient: `URI.parse` raises on targets that clients do send,
+    # such as "/100%" or "/a|b".
+    def self.split_target(target)
+      before_query, _, query = target.partition("#").first.partition("?")
+      [before_query.sub(%r{\A[a-zA-Z][a-zA-Z0-9+.-]*://[^/]*}, ""), query]
+    end
+
+    # Parse a query string without raising on malformed input. When a key is
+    # repeated, the last value wins.
+    def self.parse_query(query)
+      query.split("&").each_with_object({}) do |pair, acc|
+        next if pair.empty?
+
+        key, _, value = pair.partition("=")
+        acc[decode_query_component(key)] = decode_query_component(value)
+      end
+    end
+
+    # Decode a query component like browsers do, keeping stray "%" characters as
+    # literals and replacing invalid UTF-8 sequences.
+    def self.decode_query_component(value)
+      URI.decode_www_form_component(value.scrub.gsub(/%(?!\h\h)/, "%25")).scrub
+    end
+
+    private_class_method :split_target, :parse_query, :decode_query_component
 
     def initialize(method:, url:, path:, headers: {}, query: {}, params: {}, body: nil)
       @method = method.to_s.upcase.freeze

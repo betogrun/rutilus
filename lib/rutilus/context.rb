@@ -14,6 +14,12 @@ module Rutilus
       @store = {}
     end
 
+    # Derive a context for a mounted sub-app. The request and the `set`/`get`
+    # store are shared with the original context; only the views differ.
+    def with_views(views)
+      dup.tap { |ctx| ctx.views = views }
+    end
+
     def set(key, value)
       @store[key.to_sym] = value
     end
@@ -41,15 +47,19 @@ module Rutilus
     end
 
     # Render an ERB template with automatic HTML escaping for `<%= ... %>`.
-    # Symbols look up registered views by name (e.g. `:index`); Strings resolve
-    # against registered views first and otherwise render as inline ERB.
-    def erb(template_or_name, locals: {}, layout: nil, status: 200, headers: {})
-      source = resolve_template(template_or_name)
+    #
+    #   c.erb(:index, locals: { ... })        # registered view
+    #   c.erb(inline: "<p><%= msg %></p>")    # inline template source
+    #
+    # Names (Symbol or String) only resolve to registered views and are never
+    # evaluated as ERB, so passing an untrusted name cannot execute code. Never
+    # build the `inline:` source from untrusted input.
+    def erb(name = nil, inline: nil, locals: {}, layout: nil, status: 200, headers: {})
+      source = inline.nil? ? fetch_view(name) : inline
       rendered = Template.render(source, locals: locals, context: self)
 
       if layout
-        layout_source = resolve_template(layout)
-        rendered = Template.render(layout_source, locals: locals, context: self) do
+        rendered = Template.render(fetch_view(layout), locals: locals, context: self) do
           Template.raw(rendered)
         end
       end
@@ -130,20 +140,14 @@ module Rutilus
       perform(Effect.parallel(effects))
     end
 
+    protected
+
+    attr_writer :views
+
     private
 
-    def resolve_template(template_or_name)
-      if template_or_name.is_a?(Symbol)
-        key = template_or_name.to_s
-        return @views[key] if @views.key?(key)
-
-        raise Error, "Template not found: :#{key}"
-      end
-
-      str = template_or_name.to_s
-      return @views[str] if @views.key?(str)
-
-      str
+    def fetch_view(name)
+      @views.fetch(name.to_s) { raise Error, "Template not found: #{name.inspect}" }
     end
   end
 end

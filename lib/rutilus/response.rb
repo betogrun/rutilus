@@ -4,15 +4,16 @@ module Rutilus
   # Represents either a buffered HTTP response or a zero-copy host directive
   # (such as streaming an object directly from Cloudflare R2).
   class Response
+    # Header names must be RFC 9110 tokens.
+    HEADER_NAME_REGEX = /\A[a-zA-Z0-9!#$%&'*+\-.^_`|~]+\z/
+
     attr_reader :status, :headers, :body, :directive
 
     def initialize(status: 200, headers: {}, body: "", directive: nil)
       @status = Integer(status)
       @headers = headers.each_with_object({}) do |(k, v), acc|
-        name = validate_header_token!(k.to_s.downcase, "header name")
-        value = validate_header_token!(v.to_s, "header value")
-        acc[name] = value
-      end
+        acc[validate_header_name!(k.to_s.downcase)] = validate_header_value!(v.to_s)
+      end.freeze
       @body = body.to_s
       @directive = directive
     end
@@ -43,6 +44,12 @@ module Rutilus
       )
     end
 
+    # Copy of this response with an empty body, keeping the status and headers.
+    # Host directives are preserved because the host decides what to send.
+    def without_body
+      self.class.new(status: @status, headers: @headers, body: "", directive: @directive)
+    end
+
     def to_h
       if @directive
         @directive.merge(status: @status, headers: @headers)
@@ -58,9 +65,15 @@ module Rutilus
 
     private
 
-    def validate_header_token!(value, label)
+    def validate_header_name!(name)
+      return name if name.match?(HEADER_NAME_REGEX)
+
+      raise ArgumentError, "Invalid header name: #{name.inspect} is not an RFC 9110 token"
+    end
+
+    def validate_header_value!(value)
       if value.include?("\r") || value.include?("\n") || value.include?("\0")
-        raise ArgumentError, "Invalid #{label}: CR, LF, and NUL characters are not permitted"
+        raise ArgumentError, "Invalid header value: CR, LF, and NUL characters are not permitted"
       end
 
       value
