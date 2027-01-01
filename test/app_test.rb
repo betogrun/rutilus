@@ -398,4 +398,28 @@ class AppTest < Minitest::Test
     assert_equal 200, parallel[:status]
     assert_equal 200, JSON.parse(parallel[:body])["home_status"]
   end
+
+  def test_nested_sub_app_mounts_inherit_outer_views
+    leaf = Rutilus::App.new
+    leaf.get("/page") { |c| c.erb(:shared, locals: { label: "leaf" }) }
+
+    middle = Rutilus::App.new
+    middle.route("/inner", leaf)
+
+    outer = Rutilus::App.new(views: { "shared" => "<p><%= label %></p>" })
+    outer.route("/outer", middle)
+
+    res = Rutilus::TestRunner.new(outer).get("/outer/inner/page")
+    assert_equal 200, res[:status]
+    assert_equal "<p>leaf</p>", res[:body]
+  end
+
+  def test_request_parses_scheme_relative_urls_and_preserves_explicit_paths
+    scheme_relative = Rutilus::Request.from_h(url: "//cdn.example.com/posts?x=1")
+    assert_equal "/posts", scheme_relative.path
+    assert_equal "1", scheme_relative.query_param("x")
+
+    explicit_double_slash = Rutilus::Request.from_h(path: "//raw/path")
+    assert_equal "//raw/path", explicit_double_slash.path
+  end
 end

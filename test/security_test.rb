@@ -244,4 +244,9 @@ class SecurityTest < Minitest::Test
       assert_equal 'Template not found: "<%=7*6%>"', res[:body]
     end
   end
+
+  def test_response_rejects_unicode_header_names_before_downcasing
+    assert_raises(ArgumentError) { Rutilus::Response.new(headers: { "X-\u212A" => "1" }) }
+    assert_raises(ArgumentError) { Rutilus::Response.new.with_header("X-\u212A", "1") }
+  end
 end

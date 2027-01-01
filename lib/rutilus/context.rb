@@ -15,9 +15,9 @@ module Rutilus
     end
 
     # Derive a context for a mounted sub-app. The request and the `set`/`get`
-    # store are shared with the original context; only the views differ.
+    # store are shared with the original context; child views override ancestor views.
     def with_views(views)
-      dup.tap { |ctx| ctx.views = views }
+      dup.tap { |ctx| ctx.views = @views.merge(views) }
     end
 
     def set(key, value)

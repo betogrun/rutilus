@@ -12,8 +12,8 @@ module Rutilus
       data = hash.transform_keys(&:to_sym)
       raw_url = data[:url].to_s
       raw_path = data[:path].to_s
-      url_path, url_query = split_target(raw_url)
-      path, path_query = split_target(raw_path)
+      url_path, url_query = split_target(raw_url, strip_authority: true)
+      path, path_query = split_target(raw_path, strip_authority: false)
 
       path = url_path if path.empty?
       path = "/" if path.empty?
@@ -39,9 +39,10 @@ module Rutilus
     # Split a URL or request path into its path and raw query string. This is
     # deliberately lenient: `URI.parse` raises on targets that clients do send,
     # such as "/100%" or "/a|b".
-    def self.split_target(target)
+    def self.split_target(target, strip_authority:)
       before_query, _, query = target.partition("#").first.partition("?")
-      [before_query.sub(%r{\A[a-zA-Z][a-zA-Z0-9+.-]*://[^/]*}, ""), query]
+      path = strip_authority ? before_query.sub(%r{\A(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//[^/]*}, "") : before_query
+      [path, query]
     end
 
     # Parse a query string without raising on malformed input. When a key is

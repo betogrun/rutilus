@@ -189,7 +189,7 @@ module Rutilus
     def call_handler(handler, ctx, recovery)
       return handler.call(ctx) unless handler.is_a?(MountedHandler)
 
-      sub_ctx = ctx.with_views(@views.merge(handler.app.views))
+      sub_ctx = ctx.with_views(handler.app.views)
       handler.app.execute(sub_ctx, handler.handler, fallback: recovery)
     end
 

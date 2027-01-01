@@ -12,7 +12,8 @@ module Rutilus
     def initialize(status: 200, headers: {}, body: "", directive: nil)
       @status = Integer(status)
       @headers = headers.each_with_object({}) do |(k, v), acc|
-        acc[validate_header_name!(k.to_s.downcase)] = validate_header_value!(v.to_s)
+        name = validate_header_name!(k.to_s).downcase
+        acc[name] = validate_header_value!(v.to_s)
       end.freeze
       @body = body.to_s
       @directive = directive
@@ -36,9 +37,10 @@ module Rutilus
     end
 
     def with_header(name, value)
+      normalized_name = validate_header_name!(name.to_s).downcase
       self.class.new(
         status: @status,
-        headers: @headers.merge(name.to_s.downcase => value.to_s),
+        headers: @headers.merge(normalized_name => validate_header_value!(value.to_s)),
         body: @body,
         directive: @directive
       )
