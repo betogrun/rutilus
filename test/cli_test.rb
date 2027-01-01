@@ -280,4 +280,61 @@ class CLITest < Minitest::Test
       assert_equal "No routes registered.\n", run_routes(dir, "empty.rb")[1]
     end
   end
+  def server_cli(dir, calls, err: StringIO.new, out: StringIO.new)
+    runner = lambda do |options|
+      calls << options
+      0
+    end
+    Rutilus::CLI.new(cwd: dir, stdout: out, stderr: err, server_runner: runner)
+  end
+
+  def test_server_command_defaults_and_options
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "app.rb"), "")
+      File.write(File.join(dir, "other.rb"), "")
+      Dir.mkdir(File.join(dir, "static"))
+      calls = []
+      cli = server_cli(dir, calls)
+
+      assert_equal 0, cli.run(["server"])
+      assert_equal 0, cli.run(["server", "other.rb", "-p", "4000", "-H", "0.0.0.0", "--no-reload",
+                               "--public-dir", "static", "--storage-dir", "data"])
+
+      assert_equal({ host: "127.0.0.1", port: 3000, reload: true, app_path: File.join(dir, "app.rb") }, calls[0])
+      assert_equal({ host: "0.0.0.0", port: 4000, reload: false, app_path: File.join(dir, "other.rb"),
+                     public_dir: File.join(dir, "static"), storage_dir: File.join(dir, "data") }, calls[1])
+    end
+  end
+
+  def test_server_command_rejects_invalid_arguments
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "app.rb"), "")
+      {
+        ["--bogus"] => "Unknown option",
+        ["--port"] => "Missing value",
+        ["-p", "abc"] => "Invalid port",
+        ["-p", "70000"] => "Invalid port",
+        ["--public-dir", "nope"] => "Public directory not found",
+        ["a.rb", "b.rb"] => "Too many arguments",
+        ["missing.rb"] => "App file not found"
+      }.each do |args, message|
+        calls = []
+        err = StringIO.new
+
+        assert_equal 1, server_cli(dir, calls, err: err).run(["server", *args])
+        assert_includes err.string, message
+        assert_empty calls
+      end
+    end
+  end
+
+  def test_server_help
+    out = StringIO.new
+    cli = server_cli(Dir.pwd, [], out: out)
+
+    assert_equal 0, cli.run(["server", "--help"])
+    assert_equal 0, cli.run(["help"])
+    assert_includes out.string, "Usage: rutilus server"
+    assert_includes out.string, "server [app.rb]"
+  end
 end

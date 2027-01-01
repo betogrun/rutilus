@@ -157,6 +157,29 @@ module Rutilus
       perform(Effect.r2_put(binding: binding, key: key, value: value, content_type: content_type))
     end
 
+    # The delete, list, and head operations below run in native CRuby
+    # (Rutilus::RackAdapter) and, except for list, in TestRunner fakes. The
+    # Worker host must implement an op before an app can use it in production.
+    def kv_delete(binding, key)
+      perform(Effect.new(op: "kv_delete", payload: { binding: binding.to_s, key: key.to_s }))
+    end
+
+    def kv_list(binding, prefix: nil, limit: nil, cursor: nil)
+      perform(list_effect("kv_list", binding, prefix, limit, cursor))
+    end
+
+    def r2_delete(binding, key)
+      perform(Effect.new(op: "r2_delete", payload: { binding: binding.to_s, key: key.to_s }))
+    end
+
+    def r2_head(binding, key)
+      perform(Effect.new(op: "r2_head", payload: { binding: binding.to_s, key: key.to_s }))
+    end
+
+    def r2_list(binding, prefix: nil, limit: nil, cursor: nil)
+      perform(list_effect("r2_list", binding, prefix, limit, cursor))
+    end
+
     def fetch(url, method: "GET", headers: {}, body: nil)
       perform(Effect.fetch(url: url, method: method, headers: headers, body: body))
     end
@@ -165,11 +188,54 @@ module Rutilus
       perform(Effect.parallel(effects))
     end
 
+    # --- Runtime-neutral aliases -----------------------------------------------
+
+    def db_all(binding, sql, params = [])
+      d1_all(binding, sql, params)
+    end
+
+    def db_first(binding, sql, params = [])
+      d1_first(binding, sql, params)
+    end
+
+    def db_run(binding, sql, params = [])
+      d1_run(binding, sql, params)
+    end
+
+    def storage_get(binding, key)
+      r2_get(binding, key)
+    end
+
+    def storage_put(binding, key, value, content_type: nil)
+      r2_put(binding, key, value, content_type: content_type)
+    end
+
+    def storage_delete(binding, key)
+      r2_delete(binding, key)
+    end
+
+    def storage_list(binding, prefix: nil, limit: nil, cursor: nil)
+      r2_list(binding, prefix: prefix, limit: limit, cursor: cursor)
+    end
+
+    def storage_head(binding, key)
+      r2_head(binding, key)
+    end
+
+    def storage_stream(binding, key, status: 200, headers: {})
+      r2_stream(binding, key, status: status, headers: headers)
+    end
+
     protected
 
     attr_writer :views
 
     private
+
+    def list_effect(op, binding, prefix, limit, cursor)
+      options = { prefix: prefix, limit: limit, cursor: cursor }.compact
+      Effect.new(op: op, payload: { binding: binding.to_s, **options })
+    end
 
     def fetch_view(name)
       @views.fetch(name.to_s) { raise Error, "Template not found: #{name.inspect}" }

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added `bundle exec rutilus server [app.rb]`, a zero-dependency native CRuby development server (`Rutilus::LocalServer`) with live reload and `public/` static files.
+- Added `Rutilus::RackAdapter` to run any Rutilus app on Rack servers.
+- Added `Rutilus::LocalEffects`, which executes KV, object storage, `fetch`, D1 (stubs or optional SQLite), and `parallel` effects locally.
+- Added runtime-neutral `db_*` and `storage_*` effect aliases, plus `kv_delete`, `kv_list`, `r2_delete`, `r2_head`, and `r2_list` on `Rutilus::Context`. The delete, list, and head operations also need Worker host support before they work on Cloudflare.
 - Added the official pure Ruby Flame SVG mark (`docs/assets/rutilus-mark.svg`) and project tagline to `README.md`.
 - Added repeated query parameter access (`Request#queries`), lenient `application/x-www-form-urlencoded` body parsing (`Request#form`, `form_param`, `form_values`), and RFC 6265 cookie parsing (`Request#cookies`, `cookie`).
 - Added path- and method-scoped middleware (`app.use("/admin/*", method: :post)`), including relative path matching inside mounted sub-apps (`App#route`).
