@@ -36,6 +36,7 @@ module Rutilus
       write_file("tsconfig.json", tsconfig_content)
       write_file("app.rb", app_rb_content)
       write_file("views/index.html.erb", index_erb_content)
+      write_file("public/robots.txt", robots_txt_content)
       write_file("test/app_test.rb", app_test_content)
 
       RuntimeBuilder.prepare!(@target_dir)
@@ -150,6 +151,12 @@ module Rutilus
             name: #{JSON.generate(@app_name)},
             entrypoint: "./.rutilus/entry.ts",
             compatibilityDate: "2026-12-01",
+            // Files in public/ are served by Workers Static Assets before the
+            // Worker runs, so they never boot Ruby. A file there takes
+            // precedence over a route with the same path.
+            assets: {
+              runWorkerFirst: false,
+            },
           },
         });
       TS
@@ -235,6 +242,13 @@ module Rutilus
         </body>
         </html>
       ERB
+    end
+
+    def robots_txt_content
+      <<~TXT
+        User-agent: *
+        Allow: /
+      TXT
     end
 
     def app_test_content

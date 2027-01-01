@@ -7,6 +7,9 @@ import { CORE_RUBY_SOURCES } from "./core-sources";
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
 const DEFAULT_MAX_EFFECTS = 64;
 
+// Virtual directory that mirrors the application root when `appFiles` is given.
+const APP_ROOT = "/app";
+
 // Statuses for which the Fetch API forbids a response body, even an empty one.
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
 
@@ -20,6 +23,14 @@ export interface CreateWorkerOptions {
   appSource: string;
   /** Virtual filename shown in Ruby backtraces for appSource. */
   appFilename?: string;
+  /**
+   * Other Ruby files of the application, keyed by POSIX path relative to the app
+   * root (e.g. `app/routes/greet.rb`). When present, they are written with
+   * `appSource` into a virtual `/app` directory so that `require_relative`,
+   * `require`, `__FILE__`, and `__dir__` behave as they do in native CRuby.
+   * `/app` is also the working directory, so relative paths resolve from it.
+   */
+  appFiles?: Record<string, string>;
   /** Additional Ruby files evaluated after core Rutilus modules and before appSource. */
   extraSources?: ExtraRubySource[];
   /** Named ERB view templates exposed to Rutilus::App automatically via `$rutilus_views`. */
@@ -73,6 +84,57 @@ export function toRubyString(value: string): string {
   // Single-quoted Ruby strings never perform `#{...}` interpolation, preventing
   // accidental syntax errors and injection when passing arbitrary payloads/source.
   return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+}
+
+// Reject anything that could resolve outside APP_ROOT or alias another entry.
+function assertSafeAppPath(path: string): void {
+  const safe =
+    path.endsWith(".rb") &&
+    !/[\\\0]/.test(path) &&
+    path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+  if (!safe) {
+    throw new Error(`Invalid Ruby app file path: ${JSON.stringify(path)}`);
+  }
+}
+
+// Validate the application files, returning them with the entry file first.
+function collectAppSources(
+  entryName: string,
+  entrySource: string,
+  appFiles: Record<string, string>
+): [string, string][] {
+  const files = Object.entries(appFiles);
+  if (files.length === 0) return [];
+
+  const sources: [string, string][] = [[entryName, entrySource], ...files];
+  for (const [path] of sources) {
+    assertSafeAppPath(path);
+  }
+  if (Object.prototype.hasOwnProperty.call(appFiles, entryName)) {
+    throw new Error(`appFiles must not redefine the entry file ${entryName}`);
+  }
+  return sources;
+}
+
+// Write the application into the VM's in-memory WASI filesystem.
+function mountAppSources(vm: RubyVMHandle, sources: [string, string][]): void {
+  const directories = new Set<string>([APP_ROOT]);
+  for (const [path] of sources) {
+    const parts = path.split("/").slice(0, -1);
+    parts.forEach((_, i) => directories.add(`${APP_ROOT}/${parts.slice(0, i + 1).join("/")}`));
+  }
+  // Insertion order guarantees that parents are created before their children.
+  for (const directory of directories) {
+    const name = toRubyString(directory);
+    vm.eval(`Dir.mkdir(${name}) unless Dir.exist?(${name})`);
+  }
+  for (const [path, source] of sources) {
+    vm.eval(`File.binwrite(${toRubyString(`${APP_ROOT}/${path}`)}, ${toRubyString(source)})`);
+  }
+  vm.eval(`$LOAD_PATH << ${toRubyString(APP_ROOT)}`);
+  // WASI starts in `/`. Relative paths such as `Dir.glob("app/routes/**/*.rb")`
+  // must resolve from the app root, as they do under `rutilus routes`.
+  vm.eval(`Dir.chdir(${toRubyString(APP_ROOT)})`);
 }
 
 function normalizeViewKey(rawKey: string): string {
@@ -300,6 +362,7 @@ export function createWorker(options: CreateWorkerOptions): {
   const {
     appSource,
     appFilename = "app.rb",
+    appFiles = {},
     extraSources = [],
     views = {},
     maxBodyBytes: defaultMaxBodyBytes = DEFAULT_MAX_BODY_BYTES,
@@ -307,6 +370,9 @@ export function createWorker(options: CreateWorkerOptions): {
     rubyOpt = "--disable-did_you_mean",
     wasmModule = defaultRubyWasmModule,
   } = options;
+
+  // Validated eagerly so that a bad path fails at startup, not on a request.
+  const appSources = collectAppSources(appFilename, appSource, appFiles);
 
   let vmPromise: Promise<{ vm: RubyVMHandle; bootMs: number }> | null = null;
 
@@ -349,14 +415,28 @@ export function createWorker(options: CreateWorkerOptions): {
           );
         }
 
+        let loadApp = `eval(${toRubyString(appSource)}, TOPLEVEL_BINDING, ${toRubyString(appFilename)})`;
+        if (appSources.length > 0) {
+          mountAppSources(vm, appSources);
+          const entryPath = toRubyString(`${APP_ROOT}/${appFilename}`);
+          // Keep a nested `require_relative` of the entry from evaluating it twice.
+          vm.eval(`$LOADED_FEATURES << ${entryPath}`);
+          // Unlike `eval`, this keeps the last value and resolves `require_relative`.
+          loadApp = `RubyVM::InstructionSequence.compile_file(${entryPath}).eval`;
+        }
+
+        // Same resolution as `rutilus routes`: the last expression, else APP.
+        // A `$rutilus_app` assigned by the app itself is the final fallback.
         vm.eval(
-          `$rutilus_app = eval(${toRubyString(appSource)}, TOPLEVEL_BINDING, ${toRubyString(appFilename)})`
+          `result = ${loadApp}\n` +
+            "$rutilus_app = [result, (::APP if defined?(::APP)), $rutilus_app]" +
+            ".find { |app| app.respond_to?(:start_json) } || result"
         );
         if (vm.eval("$rutilus_app.respond_to?(:start_json)").toString() !== "true") {
           const actual = vm.eval("$rutilus_app.class").toString();
           throw new Error(
             `${appFilename} must evaluate to a Rutilus::App instance (got ${actual}). ` +
-              "Make sure the app is the last expression in the file."
+              "Make the app the last expression in the file or assign it to APP."
           );
         }
 
