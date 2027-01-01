@@ -220,4 +220,64 @@ class CLITest < Minitest::Test
 
     assert_equal 128 + Signal.list.fetch("TERM"), code
   end
+
+  def run_routes(dir, *args)
+    out = StringIO.new
+    err = StringIO.new
+    code = Rutilus::CLI.new(cwd: dir, stdout: out, stderr: err).run(["routes", *args])
+    [code, out.string, err.string]
+  end
+
+  def test_routes_prints_an_aligned_table
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "handlers.rb"), "ROUTE_PATH = '/posts/:id'\n")
+      File.write(File.join(dir, "app.rb"), <<~APP_RB)
+        require "rutilus"
+        require_relative "handlers"
+        app = Rutilus::App.new
+        app.get("/") { "ok" }
+        app.delete(ROUTE_PATH) { "ok" }
+      APP_RB
+
+      code, out, err = run_routes(dir)
+      assert_equal 0, code, err
+      assert_equal "METHOD  PATTERN\nGET     /\nDELETE  /posts/:id\n", out
+      assert_includes run_routes(dir, "--help")[1], "routes [app.rb]"
+    end
+  end
+
+  # Runs in a subprocess so the top-level APP constant does not leak into tests.
+  def test_routes_executable_finds_the_app_constant
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "server.rb")
+      File.write(path, "APP = Rutilus::App.new\nAPP.post('/hook') { 'ok' }\nnil\n")
+      root = File.expand_path("..", __dir__)
+
+      out, err, status = Open3.capture3(RbConfig.ruby, "-Ilib", "exe/rutilus", "routes", path, chdir: root)
+
+      assert_equal 0, status.exitstatus, err
+      assert_equal "METHOD  PATTERN\nPOST    /hook\n", out
+    end
+  end
+
+  def test_routes_reports_errors
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "none.rb"), "Object.new\n")
+      File.write(File.join(dir, "broken.rb"), "def (\n")
+      File.write(File.join(dir, "empty.rb"), "Rutilus::App.new\n")
+
+      {
+        [] => "App file not found",
+        ["none.rb"] => "No Rutilus::App found",
+        ["broken.rb"] => "SyntaxError",
+        ["a.rb", "b.rb"] => "Usage: rutilus routes"
+      }.each do |args, message|
+        code, _out, err = run_routes(dir, *args)
+        assert_equal 1, code
+        assert_includes err, message
+      end
+
+      assert_equal "No routes registered.\n", run_routes(dir, "empty.rb")[1]
+    end
+  end
 end

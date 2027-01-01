@@ -6,6 +6,10 @@ require "uri"
 module Rutilus
   # Immutable HTTP request representation passed into route handlers.
   class Request
+    FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
+    NO_VALUES = [].freeze
+    private_constant :FORM_CONTENT_TYPE, :NO_VALUES
+
     attr_reader :method, :url, :path, :headers, :query, :params, :body
 
     def self.from_h(hash)
@@ -20,7 +24,7 @@ module Rutilus
 
       query =
         if data[:query].is_a?(Hash)
-          data[:query].transform_keys(&:to_s)
+          data[:query]
         else
           parse_query(url_query.empty? ? path_query : url_query)
         end
@@ -45,14 +49,14 @@ module Rutilus
       [path, query]
     end
 
-    # Parse a query string without raising on malformed input. When a key is
-    # repeated, the last value wins.
+    # Parse a query string or urlencoded form body without raising on malformed
+    # input. Returns every value of each key, in order of appearance.
     def self.parse_query(query)
       query.split("&").each_with_object({}) do |pair, acc|
         next if pair.empty?
 
         key, _, value = pair.partition("=")
-        acc[decode_query_component(key)] = decode_query_component(value)
+        (acc[decode_query_component(key)] ||= []) << decode_query_component(value)
       end
     end
 
@@ -64,12 +68,14 @@ module Rutilus
 
     private_class_method :split_target, :parse_query, :decode_query_component
 
+    # `query` maps each name to a value, or to an Array of repeated values.
     def initialize(method:, url:, path:, headers: {}, query: {}, params: {}, body: nil)
       @method = method.to_s.upcase.freeze
       @url = url.to_s.freeze
       @path = path.to_s.freeze
       @headers = headers.each_with_object({}) { |(k, v), acc| acc[k.to_s.downcase] = v.to_s }.freeze
-      @query = query.transform_keys(&:to_s).freeze
+      @query_all = multi_map(query)
+      @query = last_values(@query_all)
       @params = params.transform_keys(&:to_s).freeze
       @body = body
     end
@@ -82,8 +88,39 @@ module Rutilus
       @params[name.to_s]
     end
 
+    # The last value of a query parameter, or nil when it is absent.
     def query_param(name)
       @query[name.to_s]
+    end
+
+    # Every value of a repeated query parameter, in order.
+    def queries(name)
+      @query_all.fetch(name.to_s, NO_VALUES)
+    end
+
+    # Fields of an urlencoded body; the last value wins for repeated names. A
+    # body declared with any other content type yields no fields.
+    def form
+      @form ||= last_values(form_all)
+    end
+
+    def form_param(name)
+      form[name.to_s]
+    end
+
+    # Every value of a repeated form field (such as checkboxes), in order.
+    def form_values(name)
+      form_all.fetch(name.to_s, NO_VALUES)
+    end
+
+    # Cookies sent in the `Cookie` header. Values are not percent-decoded, and
+    # the first occurrence wins when a name is repeated.
+    def cookies
+      @cookies ||= parse_cookies(header("cookie").to_s.scrub)
+    end
+
+    def cookie(name)
+      cookies[name.to_s]
     end
 
     def json
@@ -98,10 +135,51 @@ module Rutilus
         url: @url,
         path: @path,
         headers: @headers,
-        query: @query,
+        query: @query_all,
         params: new_params,
         body: @body
       )
+    end
+
+    private
+
+    def multi_map(source)
+      source.each_with_object({}) do |(key, value), acc|
+        values = value.is_a?(Array) ? value.map { |v| v.to_s.dup.freeze } : [value.to_s.dup.freeze]
+        acc[key.to_s] = values.freeze unless values.empty?
+      end.freeze
+    end
+
+    def last_values(multi)
+      multi.transform_values(&:last).freeze
+    end
+
+    def form_all
+      @form_all ||= multi_map(form_body? ? self.class.send(:parse_query, utf8_body) : {})
+    end
+
+    def form_body?
+      return false if @body.nil? || @body.empty?
+
+      type = header("content-type").to_s.scrub.split(";", 2).first.to_s.strip.downcase
+      type.empty? || type == FORM_CONTENT_TYPE
+    end
+
+    # Hosts may hand over a binary body, and splitting invalid UTF-8 raises.
+    def utf8_body
+      @body.to_s.dup.force_encoding(Encoding::UTF_8).scrub
+    end
+
+    def parse_cookies(header_value)
+      header_value.split(";").each_with_object({}) do |pair, acc|
+        name, separator, value = pair.partition("=")
+        name = name.strip
+        next if separator.empty? || name.empty?
+
+        value = value.strip
+        value = value[1...-1] if value.length >= 2 && value.start_with?('"') && value.end_with?('"')
+        acc[name] ||= value.freeze
+      end.freeze
     end
   end
 end

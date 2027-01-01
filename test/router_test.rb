@@ -73,4 +73,57 @@ class RouterTest < Minitest::Test
     assert_equal :catch_all, @router.match("HEAD", "/form").handler
     assert_equal :get_both, @router.match("GET", "/both").handler
   end
+
+  def test_params_are_percent_decoded_and_plus_is_preserved
+    @router.add("GET", "/posts/:slug", :post)
+
+    slug = ->(path) { @router.match("GET", path).params["slug"] }
+    assert_equal "hello world", slug.call("/posts/hello%20world")
+    assert_equal "c++ a", slug.call("/posts/c++%20a")
+    assert_equal "100%", slug.call("/posts/100%")
+    assert_equal "%zz%4", slug.call("/posts/%zz%4")
+    assert_equal "\uFFFD", slug.call("/posts/%ff")
+    assert_equal "a/b", slug.call("/posts/a%2Fb")
+    assert_equal "%41", slug.call("/posts/%2541")
+    assert_equal "é", slug.call("/posts/%C3%A9")
+  end
+
+  def test_wildcard_is_percent_decoded
+    @router.add("GET", "/files/*path", :file)
+
+    path = ->(target) { @router.match("GET", target).params["path"] }
+    assert_equal "a b/c+d", path.call("/files/a%20b/c+d")
+    assert_equal "../secret", path.call("/files/%2e%2e/secret")
+    assert_equal "a/b", path.call("/files/a%2Fb")
+    assert_nil Rutilus::Security.safe_path("public", path.call("/files/%2e%2e/secret"))
+    assert_nil Rutilus::Security.safe_path("public", path.call("/files/%252e%252e/secret"))
+  end
+
+  def test_allowed_methods_are_unique_and_ordered
+    %w[DELETE PURGE POST GET POST].each { |verb| @router.add(verb, "/items/:id", verb) }
+
+    assert_equal %w[GET HEAD POST DELETE PURGE], @router.allowed_methods("/items/1")
+    assert_equal [], @router.allowed_methods("/missing")
+  end
+
+  def test_allowed_methods_with_an_all_route
+    @router.add("ALL", "/any", :any)
+
+    assert_equal %w[GET HEAD POST PUT PATCH DELETE OPTIONS], @router.allowed_methods("/any")
+  end
+
+  def test_scope_matching
+    scope = Rutilus::Router::Scope.new("/admin/*")
+    ["/admin", "/admin/", "/admin/users", "/%61dmin/x", "//admin/x", "/admin%2Fx", "/admin/%0A"].each do |path|
+      assert scope.match?(path), "expected #{path.inspect} to match"
+    end
+    ["/", "/administrator", "/public/admin", "/%2561dmin"].each do |path|
+      refute scope.match?(path), "expected #{path.inspect} not to match"
+    end
+
+    user = Rutilus::Router::Scope.new("/users/:id")
+    assert user.match?("/users/42")
+    assert user.match?("/users/a%2Fb")
+    refute user.match?("/users/42/posts")
+  end
 end

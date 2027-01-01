@@ -87,6 +87,31 @@ module Rutilus
       text(body, status: 404)
     end
 
+    # Stop the current handler or middleware and respond immediately. Outer
+    # middlewares still process the response. A Response is used as is (`status:`
+    # and `headers:` are ignored); anything else becomes a plain-text body.
+    #
+    # This uses `throw`, so `rescue` does not intercept it but `ensure` runs.
+    def halt(response_or_body = nil, status: 200, headers: {})
+      response =
+        if response_or_body.is_a?(Response)
+          response_or_body
+        else
+          text(response_or_body, status: status, headers: headers)
+        end
+
+      throw :rutilus_halt, response
+    end
+
+    # Source of a partial view: the exact name first, then the "_name" convention.
+    def resolve_partial(name)
+      key = name.to_s
+      directory, separator, basename = key.rpartition("/")
+
+      @views[key] || @views["#{directory}#{separator}_#{basename}"] ||
+        raise(Error, "Partial not found: #{name.inspect}")
+    end
+
     # Zero-copy directive: instructs the edge host to stream directly from R2.
     def r2_stream(binding, key, status: 200, headers: {})
       Response.r2_stream(binding: binding, key: key, status: status, headers: headers)

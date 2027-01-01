@@ -11,8 +11,20 @@ module Rutilus
 
     # Route handler owned by a mounted sub-app. Keeping the owner lets the route
     # execute inside the sub-app's own middlewares, views, and error handler.
-    MountedHandler = Data.define(:app, :handler)
-    private_constant :MountedHandler
+    # `depth` is the number of path segments taken by the mount prefix.
+    MountedHandler = Data.define(:app, :handler, :depth)
+
+    # Middleware with its optional path and method filters.
+    ScopedMiddleware = Data.define(:block, :scope, :methods) do
+      # HEAD is served by GET routes, so GET filters cover it too; otherwise a
+      # HEAD request would reach a GET handler without its middleware.
+      def applies?(method, path)
+        return false if methods && !methods.include?(method) && !(method == "HEAD" && methods.include?("GET"))
+
+        scope.nil? || scope.match?(path)
+      end
+    end
+    private_constant :MountedHandler, :ScopedMiddleware
 
     attr_reader :views
 
@@ -20,6 +32,9 @@ module Rutilus
       @router = Router.new
       @middlewares = []
       @not_found_handler = ->(c) { c.not_found }
+      @method_not_allowed_handler = lambda do |c, allowed|
+        c.text("Method Not Allowed", status: 405, headers: { "allow" => allowed.join(", ") })
+      end
       @error_handler = nil
       @fibers = {}
       @next_fiber_id = 0
@@ -42,11 +57,27 @@ module Rutilus
     end
 
     # Register an onion-style middleware: app.use { |c, nxt| ... nxt.call ... }
-    def use(&block)
+    #
+    # A route-style pattern and/or `method:` (a name or a list) limit where it
+    # runs. In a mounted sub-app the pattern is relative to the mount prefix.
+    #
+    #   app.use("/admin/*") { |c, nxt| ... }
+    #   app.use("/api/*", method: :post) { |c, nxt| ... }
+    #   app.use(method: %i[post put]) { |c, nxt| ... }
+    def use(pattern = nil, method: nil, &block)
       raise ArgumentError, "Middleware requires a block" unless block
 
-      @middlewares << block
+      @middlewares << ScopedMiddleware.new(
+        block: block,
+        scope: pattern && Router::Scope.new(pattern),
+        methods: normalize_method_filter(method)
+      )
       self
+    end
+
+    # Registered routes, including mounted ones, in matching order.
+    def routes
+      @router.routes.map { |r| { method: r.method, pattern: r.pattern } }
     end
 
     # Mount routes from another Rutilus::App under a path prefix.
@@ -57,15 +88,24 @@ module Rutilus
     # sub-app does not define one.
     def route(prefix, sub_app)
       clean_prefix = prefix.to_s.sub(%r{/*\z}, "")
+      depth = clean_prefix.empty? ? 0 : Router.normalize_path(clean_prefix).count("/")
       sub_app.router.routes.each do |r|
         joined = r.pattern == "/" ? (clean_prefix.empty? ? "/" : clean_prefix) : "#{clean_prefix}#{r.pattern}"
-        @router.add(r.method, joined, MountedHandler.new(app: sub_app, handler: r.handler))
+        @router.add(r.method, joined, MountedHandler.new(app: sub_app, handler: r.handler, depth: depth))
       end
       self
     end
 
     def not_found(&block)
       @not_found_handler = block if block
+      self
+    end
+
+    # Customize the 405 response, sent when the path matches a route but the
+    # method does not. The block receives `(c)` or `(c, allowed_methods)`. The
+    # `Allow` header is added to a 405 response that lacks it.
+    def method_not_allowed(&block)
+      @method_not_allowed_handler = block if block
       self
     end
 
@@ -132,13 +172,15 @@ module Rutilus
     # Response: plain values are normalized and errors are converted in place, so
     # outer middlewares can always rely on the Response API.
     #
-    # `fallback` is the enclosing app's error recovery when this app is mounted.
-    def execute(ctx, handler, fallback: nil)
+    # `fallback` is the enclosing app's error recovery when this app is mounted,
+    # and `path` is the request path relative to this app.
+    def execute(ctx, handler, fallback: nil, path: ctx.req.path)
       recovery = ->(err) { recover_from(err, ctx, fallback) }
-      endpoint = guard(recovery) { call_handler(handler, ctx, recovery) }
+      endpoint = guard(recovery) { call_handler(handler, ctx, recovery, path) }
 
-      chain = @middlewares.reverse.reduce(endpoint) do |nxt, mw|
-        guard(recovery) { mw.call(ctx, nxt) }
+      applicable = @middlewares.select { |mw| mw.applies?(ctx.req.method, path) }
+      chain = applicable.reverse.reduce(endpoint) do |nxt, mw|
+        guard(recovery) { mw.block.call(ctx, nxt) }
       end
 
       chain.call
@@ -178,7 +220,7 @@ module Rutilus
         begin
           match = @router.match(req.method, req.path)
           ctx = Context.new(match ? req.with_params(match.params) : req, views: @views)
-          execute(ctx, match ? match.handler : @not_found_handler)
+          execute(ctx, match ? match.handler : unmatched_handler(req.path))
         rescue StandardError, ScriptError => e
           recover_from(e, ctx || Context.new(req, views: @views), nil)
         end
@@ -186,18 +228,47 @@ module Rutilus
       req.method == "HEAD" ? response.without_body : response
     end
 
-    def call_handler(handler, ctx, recovery)
+    def unmatched_handler(path)
+      allowed = @router.allowed_methods(path)
+      return @not_found_handler if allowed.empty?
+
+      ->(c) { method_not_allowed_response(c, allowed.freeze) }
+    end
+
+    def method_not_allowed_response(ctx, allowed)
+      handler = @method_not_allowed_handler
+      args = [ctx, allowed]
+      args = args.first(handler.arity) if handler.lambda? && handler.arity >= 0
+
+      response = normalize_response(handler.call(*args))
+      return response unless response.status == 405 && !response.header("allow")
+
+      response.with_header("allow", allowed.join(", "))
+    end
+
+    def call_handler(handler, ctx, recovery, path)
       return handler.call(ctx) unless handler.is_a?(MountedHandler)
 
       sub_ctx = ctx.with_views(handler.app.views)
-      handler.app.execute(sub_ctx, handler.handler, fallback: recovery)
+      sub_path = "/#{path.split("/", -1).drop(handler.depth + 1).join("/")}"
+      handler.app.execute(sub_ctx, handler.handler, fallback: recovery, path: sub_path)
     end
 
-    # Wrap a block so it always returns a Response. ScriptError is included
-    # because ERB templates are compiled at render time and may raise SyntaxError.
+    def normalize_method_filter(method)
+      return nil if method.nil?
+
+      names = Array(method).map { |name| name.to_s.upcase }
+      raise ArgumentError, "Middleware method filter cannot be empty" if names.empty?
+
+      names.include?("ALL") ? nil : names.freeze
+    end
+
+    # Wrap a block so it always returns a Response, including one thrown by
+    # `Context#halt`. ScriptError is included because ERB templates are compiled
+    # at render time and may raise SyntaxError.
     def guard(recovery)
       lambda do
-        normalize_response(yield)
+        normalize_response(catch(:rutilus_halt) { yield })
       rescue StandardError, ScriptError => e
         recovery.call(e)
       end
@@ -209,7 +280,7 @@ module Rutilus
     def recover_from(err, ctx, fallback)
       if @error_handler
         begin
-          return normalize_response(@error_handler.call(err, ctx))
+          return normalize_response(catch(:rutilus_halt) { @error_handler.call(err, ctx) })
         rescue StandardError, ScriptError => handler_error
           err = handler_error
         end

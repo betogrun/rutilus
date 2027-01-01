@@ -38,6 +38,8 @@ module Rutilus
         run_typecheck
       when "test"
         run_tests(args)
+      when "routes"
+        run_routes(args)
       else
         @stderr.puts("Unknown command: #{command}")
         @stderr.puts("Run 'bundle exec rutilus help' for available commands.")
@@ -163,6 +165,57 @@ module Rutilus
       end
     end
 
+    def run_routes(args)
+      if args.include?("-h") || args.include?("--help")
+        print_help
+        return 0
+      end
+
+      if args.length > 1
+        @stderr.puts("Usage: rutilus routes [app.rb]")
+        return 1
+      end
+
+      path = File.expand_path(args.first || "app.rb", @cwd)
+      unless File.file?(path)
+        @stderr.puts("App file not found: #{path}")
+        return 1
+      end
+
+      app = load_app(path)
+      unless app
+        @stderr.puts("No Rutilus::App found in #{path}. Make it the last expression or assign it to APP.")
+        return 1
+      end
+
+      print_routes(app.routes)
+      0
+    rescue StandardError, ScriptError => e
+      @stderr.puts("Could not load routes: #{e.message} (#{e.class})")
+      1
+    end
+
+    # Evaluate the app file and return its app: the value of the last expression
+    # (as the Worker host expects), or else the APP constant. Unlike `load`, this
+    # keeps the value; unlike `eval`, `require_relative` and `__dir__` work.
+    def load_app(path)
+      require_relative "../rutilus"
+
+      result = Dir.chdir(@cwd) { RubyVM::InstructionSequence.compile_file(path).eval }
+      [result, defined?(::APP) ? ::APP : nil].find { |candidate| candidate.is_a?(Rutilus::App) }
+    end
+
+    def print_routes(routes)
+      if routes.empty?
+        @stdout.puts("No routes registered.")
+        return
+      end
+
+      rows = [%w[METHOD PATTERN]] + routes.map { |route| route.values_at(:method, :pattern) }
+      width = rows.map { |method, _| method.length }.max
+      rows.each { |method, pattern| @stdout.puts("#{method.ljust(width)}  #{pattern}") }
+    end
+
     def run_command(dir, cmd)
       Dir.chdir(dir) do
         system(*cmd)
@@ -196,6 +249,7 @@ module Rutilus
           deploy [args...]  Deploy the Worker to Cloudflare (cf deploy)
           test [args...]    Run native CRuby unit tests (rake test)
           typecheck         Run TypeScript type checking on the Worker host
+          routes [app.rb]   List the routes registered by the app
           version           Show Rutilus and Ruby versions
           help              Show this help message
 

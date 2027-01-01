@@ -422,4 +422,204 @@ class AppTest < Minitest::Test
     explicit_double_slash = Rutilus::Request.from_h(path: "//raw/path")
     assert_equal "//raw/path", explicit_double_slash.path
   end
+
+  # Middleware that records its label before continuing.
+  def trace(log, label)
+    lambda do |_c, nxt|
+      log << label
+      nxt.call
+    end
+  end
+
+  def test_middleware_scoped_by_path_and_method
+    log = []
+    app = Rutilus::App.new
+    app.use(&trace(log, :all))
+    app.use("/admin/*", &trace(log, :admin))
+    app.use("/api/*", method: :post, &trace(log, :api_post))
+    app.use(method: %i[post put], &trace(log, :writes))
+    app.use("/users/:id", &trace(log, :user))
+    app.get("/*path") { |c| c.text("ok") }
+    app.post("/*path") { |c| c.text("ok") }
+
+    runner = Rutilus::TestRunner.new(app)
+    seen = lambda do |verb, path|
+      log.clear
+      runner.request(verb, path)
+      log.dup
+    end
+
+    ["/admin", "/admin/", "/admin/users", "/%61dmin/users"].each do |path|
+      assert_equal %i[all admin], seen.call("GET", path), path
+    end
+    assert_equal %i[all], seen.call("GET", "/api/x")
+    assert_equal %i[all api_post writes], seen.call("POST", "/api/x")
+    assert_equal %i[all writes], seen.call("POST", "/other")
+    assert_equal %i[all user], seen.call("GET", "/users/42")
+  end
+
+  def test_get_scoped_middleware_covers_head
+    app = Rutilus::App.new
+    app.use(method: :get) { |c, _nxt| c.text("Forbidden", status: 403) }
+    app.get("/private") { |c| c.text("secret") }
+
+    assert_equal 403, Rutilus::TestRunner.new(app).head("/private")[:status]
+  end
+
+  def test_use_rejects_invalid_arguments
+    app = Rutilus::App.new
+
+    assert_raises(ArgumentError) { app.use("/x") }
+    assert_raises(ArgumentError) { app.use(method: []) { nil } }
+    assert_raises(ArgumentError) { app.use("/*rest/x") { nil } }
+  end
+
+  def test_sub_app_scoped_middleware_uses_relative_paths_when_nested
+    log = []
+    leaf = Rutilus::App.new
+    leaf.use("/admin/*") do |c, nxt|
+      log << c.req.path
+      nxt.call
+    end
+    leaf.get("/") { |c| c.text("root") }
+    leaf.get("/admin/users") { |c| c.text("users") }
+
+    middle = Rutilus::App.new
+    middle.use("/leaf/*", &trace(log, :middle))
+    middle.route("/leaf", leaf)
+
+    app = Rutilus::App.new
+    app.use("/t/:tenant/v1/*", &trace(log, :full))
+    app.route("/t/:tenant/v1/", middle)
+
+    runner = Rutilus::TestRunner.new(app)
+    assert_equal "users", runner.get("/t/acme/v1/leaf/admin/users")[:body]
+    assert_equal [:full, :middle, "/t/acme/v1/leaf/admin/users"], log
+
+    log.clear
+    assert_equal "root", runner.get("/t/acme/v1/leaf")[:body]
+    assert_equal %i[full middle], log
+  end
+
+  def test_method_not_allowed_with_allow_header_and_middleware
+    app = Rutilus::App.new
+    app.use(&Rutilus::Middleware.secure_headers)
+    app.get("/posts") { |c| c.text("list") }
+    app.post("/posts") { |c| c.text("create") }
+    app.post("/submit") { |c| c.text("sent") }
+
+    runner = Rutilus::TestRunner.new(app)
+    res = runner.delete("/posts")
+    assert_equal 405, res[:status]
+    assert_equal "Method Not Allowed", res[:body]
+    assert_equal "GET, HEAD, POST", res[:headers]["allow"]
+    assert_equal "nosniff", res[:headers]["x-content-type-options"]
+
+    head = runner.head("/submit")
+    assert_equal 405, head[:status]
+    assert_equal "POST", head[:headers]["allow"]
+    assert_equal "", head[:body]
+
+    assert_equal 200, runner.head("/posts")[:status]
+    assert_equal 404, runner.delete("/missing")[:status]
+  end
+
+  def test_method_not_allowed_hook_signatures
+    hooks = [
+      proc { |c| c.text("custom", status: 405) },
+      proc { |c, allowed| c.text("custom #{allowed.join}", status: 405) },
+      ->(c) { c.text("custom", status: 405) },
+      ->(c, _allowed) { c.text("custom", status: 405) }
+    ]
+
+    hooks.each do |hook|
+      app = Rutilus::App.new
+      app.post("/x") { "ok" }
+      app.method_not_allowed(&hook)
+
+      res = Rutilus::TestRunner.new(app).get("/x")
+      assert_equal 405, res[:status]
+      assert_includes res[:body], "custom"
+      assert_equal "POST", res[:headers]["allow"]
+    end
+  end
+
+  def test_halt_still_runs_outer_middleware
+    order = []
+    reached = false
+    app = Rutilus::App.new
+    app.use(&Rutilus::Middleware.secure_headers)
+    app.use do |c, nxt|
+      res = nxt.call
+      order << res.status
+      res
+    end
+    app.use("/guarded") { |c, _nxt| c.halt("Nope", status: 401, headers: { "x-reason" => "auth" }) }
+    app.get("/guarded") { reached = true }
+    app.get("/handler") do |c|
+      c.kv_get(:CACHE, "k")
+      begin
+        c.halt(c.json({ stop: true }, status: 418))
+      rescue StandardError
+        reached = true
+      end
+      reached = true
+    end
+
+    runner = Rutilus::TestRunner.new(app, handlers: { kv_get: ->(_) { "v" } })
+
+    guarded = runner.get("/guarded")
+    assert_equal 401, guarded[:status]
+    assert_equal "Nope", guarded[:body]
+    assert_equal "auth", guarded[:headers]["x-reason"]
+    assert_equal "DENY", guarded[:headers]["x-frame-options"]
+
+    handled = runner.get("/handler")
+    assert_equal 418, handled[:status]
+    assert_equal '{"stop":true}', handled[:body]
+    assert_equal "nosniff", handled[:headers]["x-content-type-options"]
+
+    assert_equal [401, 418], order
+    refute reached
+    assert_equal 0, app.active_fibers_count
+  end
+
+  def test_halt_in_sub_app_and_hooks
+    sub = Rutilus::App.new
+    sub.get("/stop") { |c| c.halt("stopped", status: 202) }
+    sub.get("/boom") { raise "kaboom" }
+
+    app = Rutilus::App.new
+    app.use { |_c, nxt| nxt.call.with_header("x-outer", "1") }
+    app.on_error { |_err, c| c.halt("from error handler", status: 503) }
+    app.not_found { |c| c.halt("gone", status: 410) }
+    app.route("/sub", sub)
+
+    runner = Rutilus::TestRunner.new(app)
+    { "/sub/stop" => 202, "/sub/boom" => 503, "/none" => 410 }.each do |path, status|
+      res = runner.get(path)
+      assert_equal status, res[:status], path
+      assert_equal "1", res[:headers]["x-outer"], path
+    end
+    assert_equal 0, app.active_fibers_count
+  end
+
+  def test_routes_include_mounted_sub_apps
+    sub = Rutilus::App.new
+    sub.get("/") { "index" }
+    sub.post("/:id") { "update" }
+
+    app = Rutilus::App.new
+    app.all("/ping") { "pong" }
+    app.route("/posts", sub)
+
+    assert_equal(
+      [
+        { method: "ALL", pattern: "/ping" },
+        { method: "GET", pattern: "/posts" },
+        { method: "POST", pattern: "/posts/:id" }
+      ],
+      app.routes
+    )
+  end
 end
