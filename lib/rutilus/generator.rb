@@ -79,7 +79,7 @@ module Rutilus
     def gemfile_content
       rutilus_line =
         if @rutilus_path
-          %(gem "rutilus", path: #{JSON.generate(@rutilus_path)})
+          %(gem "rutilus", path: #{@rutilus_path.dump})
         else
           %(gem "rutilus", "#{gem_requirement}")
         end
