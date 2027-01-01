@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added automatic `405 Method Not Allowed` responses with `Allow` headers (`Router#allowed_methods`, `App#method_not_allowed`) and early response termination via `Context#halt`.
 - Added ERB partials (`partial(:name, locals:)`) with automatic HTML escaping and `_name` lookup convention.
 - Added `App#routes` and the `bundle exec rutilus routes [app.rb]` CLI command.
+- Added built-in in-memory fakes (`Rutilus::TestFakes::KV`, `R2`, `D1`, and `Fetch`) integrated into `Rutilus::TestRunner.new(app, kv:, r2:, d1:, fetch:)` with direct store inspection accessors (`runner.kv`, `runner.r2`, `runner.d1`, `runner.fetch_fake`).
+- Added recorded leaf effect telemetry (`runner.leaf_effects`, `runner.reset_effects!`) and executable I/O budget / sequential N+1 assertions (`runner.assert_effects!`, `Rutilus::EffectBudgetError`, and `Rutilus::TestAssertions#assert_effects`).
+- Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running native CRuby tests, strict warning-free gem load verification, TypeScript typechecking, Worker builds, and a live local `workerd` smoke test (`scripts/workerd-smoke.mjs`).
 
 ### Changed
 - Percent-decoded `:param` and `*wildcard` route captures per RFC 3986 (preserving `+`) using `Rutilus::Router::DecodedParam` so `Rutilus::Security.safe_path` does not double-decode route captures.
