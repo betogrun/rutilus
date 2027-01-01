@@ -1,6 +1,22 @@
-# Rutilus
+<p align="center">
+  <a href="https://rutilus.dev">
+    <img src="docs/assets/rutilus-mark.svg" alt="Rutilus" width="76" height="76" />
+  </a>
+</p>
 
-> *From Latin **rutilus** — glowing red, fiery red.*
+<h1 align="center">Rutilus</h1>
+
+<p align="center">
+  <strong>Ruby logic. Native edge I/O.</strong><br />
+  <em>From Latin <strong>rutilus</strong> — glowing red, fiery red.</em>
+</p>
+
+<p align="center">
+  <a href="https://rutilus.dev">Website</a> &middot;
+  <a href="https://rubygems.org/gems/rutilus">RubyGems</a> &middot;
+  <a href="CHANGELOG.md">Changelog</a> &middot;
+  <a href="SECURITY.md">Security</a>
+</p>
 
 **Rutilus** is a lightweight, Hono-inspired Ruby web framework built on a **Sans-I/O Fiber effect architecture** for **Cloudflare Workers** (via `ruby.wasm`).
 

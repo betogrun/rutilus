@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="rutilus-flame" x1="64" y1="14" x2="102" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffd166"/>
+      <stop offset="55%" stop-color="#f59e42"/>
+      <stop offset="100%" stop-color="#e87a24"/>
+    </linearGradient>
+    <linearGradient id="rutilus-left-top" x1="26" y1="74" x2="58" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d62839"/>
+      <stop offset="100%" stop-color="#ef3b4c"/>
+    </linearGradient>
+    <linearGradient id="rutilus-left-bot" x1="26" y1="74" x2="64" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b5172b"/>
+      <stop offset="100%" stop-color="#8c1020"/>
+    </linearGradient>
+    <linearGradient id="rutilus-right-bot" x1="102" y1="74" x2="64" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e63946"/>
+      <stop offset="100%" stop-color="#c41e32"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Upper-right golden flame blade -->
+  <polygon points="64,14 102,74 83,74 54.5,29" fill="url(#rutilus-flame)"/>
+
+  <!-- Upper-left crimson facet -->
+  <polygon points="48.8,38 58.3,53 45,74 26,74" fill="url(#rutilus-left-top)"/>
+
+  <!-- Lower-left deep crimson facet -->
+  <polygon points="26,74 45,74 64,93 64,112" fill="url(#rutilus-left-bot)"/>
+
+  <!-- Lower-right bright crimson facet -->
+  <polygon points="83,74 102,74 64,112 64,93" fill="url(#rutilus-right-bot)"/>
+</svg>
