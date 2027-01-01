@@ -24,7 +24,9 @@ Gem::Specification.new do |spec|
   spec.metadata["changelog_uri"] = "https://github.com/betogrun/rutilus/blob/main/CHANGELOG.md"
   spec.metadata["rubygems_mfa_required"] = "true"
 
-  spec.files = Dir.glob("{lib}/**/*") + %w[CHANGELOG.md LICENSE README.md]
+  spec.files = Dir.glob("{exe,lib}/**/*") + %w[CHANGELOG.md LICENSE README.md SECURITY.md]
+  spec.bindir = "exe"
+  spec.executables = ["rutilus"]
   spec.require_paths = ["lib"]
 
   spec.add_development_dependency "minitest", "~> 5.25"

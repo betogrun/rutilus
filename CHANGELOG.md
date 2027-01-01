@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `exe/rutilus` CLI (`Rutilus::CLI`) exposing `bundle exec rutilus dev`, `build`, `deploy`, `test`, `typecheck`, `version`, and `help` with automatic Worker project directory detection.
 - Safe-by-default ERB template rendering (`Rutilus::Template` and `Context#erb`) with automatic HTML escaping for `<%= ... %>`, explicit `raw(...)` helper, layout support, and directory/hash view loading (`App.new(views: ...)`).
 - Reusable `@rutilus/cloudflare` Worker factory (`createWorker({ appSource, views, extraSources, ... })`) with bundled core Ruby sources (`scripts/sync-core.mjs`) so external apps can consume the Rutilus Cloudflare runtime cleanly.
 - `SECURITY.md` documenting vulnerability reporting (GitHub Security Advisories), supported versions, shared responsibility, and MIT "AS IS" liability notice.

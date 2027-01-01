@@ -44,23 +44,20 @@ app.get "/files/*path" do |c|
 end
 ```
 
-## Local Development & Tests
+## Local Development & CLI
 
 ```bash
 bundle install
-bundle exec rake test
+bundle exec rutilus test       # native CRuby unit tests (milliseconds)
+bundle exec rutilus dev        # local Cloudflare workerd server (cf dev)
+bundle exec rutilus build      # production bundle (cf build)
+bundle exec rutilus deploy     # deploy to Cloudflare Workers (cf deploy)
+bundle exec rutilus typecheck  # TypeScript check on the Worker host
 ```
 
 ## Cloudflare Workers Runtime
 
-See [`runtime/cloudflare/`](runtime/cloudflare/) for the thin TypeScript Worker host powered by `@ruby/3.4-wasm-wasi`, Vite, `@cloudflare/vite-plugin`, and the `cf` CLI:
-
-```bash
-cd runtime/cloudflare
-npm install
-npm run dev      # local workerd via cf dev
-npm run deploy   # deploy to Cloudflare Workers via cf deploy
-```
+See [`runtime/cloudflare/`](runtime/cloudflare/) for the reusable `@rutilus/cloudflare` Worker host (`createWorker`) powered by `@ruby/3.4-wasm-wasi`, Vite, `@cloudflare/vite-plugin`, and the `cf` CLI. Install JS dependencies once with `npm install` inside the Worker directory, then use `bundle exec rutilus dev / build / deploy`.
 
 ## Versioning & Changelog
 
