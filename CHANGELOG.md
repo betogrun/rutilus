@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added `bundle exec rutilus server [app.rb]`, a zero-dependency native CRuby development server (`Rutilus::LocalServer`) with live reload and `public/` static files.
+- Added `Rutilus::RackAdapter` to run any Rutilus app on Rack servers.
+- Added `Rutilus::LocalEffects`, which executes KV, object storage, `fetch`, D1 (stubs or optional SQLite), and `parallel` effects locally.
+- Added runtime-neutral `db_all`, `db_first`, `db_run`, `storage_get`, `storage_put`, and `storage_stream` effect aliases on `Rutilus::Context`.
 - Added multi-file apps on Cloudflare Workers: Ruby files under `app/**/*.rb` are bundled and mounted with `app.rb` in a virtual `/app` directory, so `require_relative`, `require`, `__FILE__`, and `__dir__` work as in CRuby. `/app` is the working directory, so relative paths such as `Dir.glob("app/routes/**/*.rb")` resolve from the app root. Symlinks are skipped, and adding or removing a file takes effect the next time `rutilus dev|build|deploy` runs.
 - Added a `public/` directory and Workers static assets config to `rutilus new`. Files in `public/` are served by Cloudflare without booting Ruby WASM and are not part of the script bundle.
 - Added a fallback to the `APP` constant (then `$rutilus_app`) in the Worker host when the last expression of `app.rb` is not an app.
@@ -22,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running native CRuby tests, strict warning-free gem load verification, TypeScript typechecking, Worker builds, and a live local `workerd` smoke test (`scripts/workerd-smoke.mjs`).
 
 ### Changed
+- `Rutilus::Response` now rejects every control character except horizontal tab in header values, not only CR, LF, and NUL.
 - Percent-decoded `:param` and `*wildcard` route captures per RFC 3986 (preserving `+`) using `Rutilus::Router::DecodedParam` so `Rutilus::Security.safe_path` does not double-decode route captures.
 
 ## [0.3.0] - 2027-01-01

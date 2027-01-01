@@ -5,6 +5,7 @@ require_relative "version"
 require_relative "error"
 require_relative "runtime_builder"
 require_relative "generator"
+require_relative "load_path"
 
 module Rutilus
   # Command-line interface exposing Ruby-first commands (`bundle exec rutilus ...`)
@@ -12,11 +13,15 @@ module Rutilus
   class CLI
     WORKER_COMMANDS = %w[dev build deploy].freeze
 
-    def initialize(cwd: Dir.pwd, stdout: $stdout, stderr: $stderr, runner: nil)
+    SERVER_USAGE = "Usage: rutilus server [app.rb] [-p|--port PORT] [-H|--host HOST] " \
+                   "[--reload|--no-reload] [--public-dir DIR] [--storage-dir DIR]"
+
+    def initialize(cwd: Dir.pwd, stdout: $stdout, stderr: $stderr, runner: nil, server_runner: nil)
       @cwd = File.expand_path(cwd)
       @stdout = stdout
       @stderr = stderr
       @runner = runner || method(:run_command)
+      @server_runner = server_runner || method(:run_local_server)
     end
 
     def run(argv)
@@ -40,6 +45,8 @@ module Rutilus
         run_tests(args)
       when "routes"
         run_routes(args)
+      when "server"
+        run_server(args)
       else
         @stderr.puts("Unknown command: #{command}")
         @stderr.puts("Run 'bundle exec rutilus help' for available commands.")
@@ -195,13 +202,84 @@ module Rutilus
       1
     end
 
+    def run_server(args)
+      options = { host: "127.0.0.1", port: 3000, reload: true }
+      positional = []
+
+      while (arg = args.shift)
+        case arg
+        when "-h", "--help"
+          @stdout.puts(SERVER_USAGE)
+          return 0
+        when "--reload"
+          options[:reload] = true
+        when "--no-reload"
+          options[:reload] = false
+        when "-p", "--port", "-H", "--host", "--public-dir", "--storage-dir"
+          value = args.shift
+          return server_usage_error("Missing value for #{arg}") if value.nil? || value.empty? || value.start_with?("-")
+
+          case arg
+          when "-p", "--port"
+            port = value.match?(/\A\d+\z/) ? value.to_i : nil
+            return server_usage_error("Invalid port: #{value}") unless port && port <= 65_535
+
+            options[:port] = port
+          when "-H", "--host"
+            options[:host] = value
+          when "--public-dir"
+            options[:public_dir] = File.expand_path(value, @cwd)
+            return server_usage_error("Public directory not found: #{value}") unless Dir.exist?(options[:public_dir])
+          else
+            options[:storage_dir] = File.expand_path(value, @cwd)
+          end
+        when /\A-/
+          return server_usage_error("Unknown option for 'server': #{arg}")
+        else
+          positional << arg
+        end
+      end
+
+      return server_usage_error("Too many arguments for 'server'") if positional.length > 1
+
+      options[:app_path] = File.expand_path(positional.first || "app.rb", @cwd)
+      unless File.file?(options[:app_path])
+        @stderr.puts("App file not found: #{options[:app_path]}")
+        return 1
+      end
+
+      @server_runner.call(options)
+    end
+
+    def server_usage_error(message)
+      @stderr.puts(message)
+      @stderr.puts(SERVER_USAGE)
+      1
+    end
+
+    def run_local_server(options)
+      started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      require_relative "../rutilus"
+
+      server = LocalServer.new(**options, stdout: @stdout, stderr: @stderr)
+      server.run_until_signal(started_at: started_at)
+      0
+    rescue Interrupt
+      0
+    rescue StandardError, ScriptError => e
+      @stderr.puts("Could not start server: #{e.message} (#{e.class})")
+      1
+    end
+
     # Evaluate the app file and return its app: the value of the last expression
     # (as the Worker host expects), or else the APP constant. Unlike `load`, this
     # keeps the value; unlike `eval`, `require_relative` and `__dir__` work.
     def load_app(path)
       require_relative "../rutilus"
 
-      result = Dir.chdir(@cwd) { RubyVM::InstructionSequence.compile_file(path).eval }
+      result = Rutilus.with_load_path(File.dirname(path)) do
+        Dir.chdir(@cwd) { RubyVM::InstructionSequence.compile_file(path).eval }
+      end
       [result, defined?(::APP) ? ::APP : nil].find { |candidate| candidate.is_a?(Rutilus::App) }
     end
 
@@ -244,6 +322,9 @@ module Rutilus
         Commands:
           new <app-name>    Scaffold a new Rutilus application
                             (--rutilus-path <path> to use a local gem)
+          server [app.rb]   Run the app on native CRuby with live reload
+                            (-p PORT, -H HOST, --no-reload,
+                            --public-dir DIR, --storage-dir DIR)
           dev [args...]     Start the local Cloudflare Workers dev server (cf dev)
           build [args...]   Build the Worker bundle for production (cf build)
           deploy [args...]  Deploy the Worker to Cloudflare (cf deploy)

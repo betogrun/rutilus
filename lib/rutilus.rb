@@ -10,6 +10,9 @@ require_relative "rutilus/router"
 require_relative "rutilus/context"
 require_relative "rutilus/app"
 require_relative "rutilus/test_runner"
+require_relative "rutilus/local_effects"
+require_relative "rutilus/rack_adapter"
+require_relative "rutilus/local_server"
 
 # Rutilus is a lightweight Sans-I/O Ruby web framework for edge runtimes.
 module Rutilus

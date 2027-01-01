@@ -165,6 +165,33 @@ module Rutilus
       perform(Effect.parallel(effects))
     end
 
+    # --- Runtime-neutral aliases -----------------------------------------------
+    # Only for operations that both the Worker host and CRuby implement.
+
+    def db_all(binding, sql, params = [])
+      d1_all(binding, sql, params)
+    end
+
+    def db_first(binding, sql, params = [])
+      d1_first(binding, sql, params)
+    end
+
+    def db_run(binding, sql, params = [])
+      d1_run(binding, sql, params)
+    end
+
+    def storage_get(binding, key)
+      r2_get(binding, key)
+    end
+
+    def storage_put(binding, key, value, content_type: nil)
+      r2_put(binding, key, value, content_type: content_type)
+    end
+
+    def storage_stream(binding, key, status: 200, headers: {})
+      r2_stream(binding, key, status: status, headers: headers)
+    end
+
     protected
 
     attr_writer :views
