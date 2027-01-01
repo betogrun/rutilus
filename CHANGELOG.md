@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `bundle exec rutilus server [app.rb]`, a zero-dependency native CRuby development server (`Rutilus::LocalServer`) with live reload and `public/` static files.
 - Added `Rutilus::RackAdapter` to run any Rutilus app on Rack servers.
 - Added `Rutilus::LocalEffects`, which executes KV, object storage, `fetch`, D1 (stubs or optional SQLite), and `parallel` effects locally.
-- Added runtime-neutral `db_*` and `storage_*` effect aliases, plus `kv_delete`, `kv_list`, `r2_delete`, `r2_head`, and `r2_list` on `Rutilus::Context`. The delete, list, and head operations also need Worker host support before they work on Cloudflare.
+- Added runtime-neutral `db_all`, `db_first`, `db_run`, `storage_get`, `storage_put`, and `storage_stream` effect aliases on `Rutilus::Context`.
 - Added the official pure Ruby Flame SVG mark (`docs/assets/rutilus-mark.svg`) and project tagline to `README.md`.
 - Added repeated query parameter access (`Request#queries`), lenient `application/x-www-form-urlencoded` body parsing (`Request#form`, `form_param`, `form_values`), and RFC 6265 cookie parsing (`Request#cookies`, `cookie`).
 - Added path- and method-scoped middleware (`app.use("/admin/*", method: :post)`), including relative path matching inside mounted sub-apps (`App#route`).
@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running native CRuby tests, strict warning-free gem load verification, TypeScript typechecking, Worker builds, and a live local `workerd` smoke test (`scripts/workerd-smoke.mjs`).
 
 ### Changed
+- `Rutilus::Response` now rejects every control character except horizontal tab in header values, not only CR, LF, and NUL.
 - Percent-decoded `:param` and `*wildcard` route captures per RFC 3986 (preserving `+`) using `Rutilus::Router::DecodedParam` so `Rutilus::Security.safe_path` does not double-decode route captures.
 
 ## [0.3.0] - 2027-01-01

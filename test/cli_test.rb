@@ -247,6 +247,26 @@ class CLITest < Minitest::Test
   end
 
   # Runs in a subprocess so the top-level APP constant does not leak into tests.
+  def test_routes_loads_apps_that_require_from_the_app_root
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "app", "routes"))
+      File.write(File.join(dir, "app", "routes", "greet.rb"), "CLI_GREET_PATH = '/greet'\n")
+      File.write(File.join(dir, "app.rb"), <<~APP_RB)
+        require "app/routes/greet"
+        app = Rutilus::App.new
+        app.get(CLI_GREET_PATH) { "hi" }
+        app.itself
+      APP_RB
+      load_path = $LOAD_PATH.dup
+
+      code, out, err = run_routes(dir)
+
+      assert_equal 0, code, err
+      assert_includes out, "/greet"
+      assert_equal load_path, $LOAD_PATH
+    end
+  end
+
   def test_routes_executable_finds_the_app_constant
     Dir.mktmpdir do |dir|
       path = File.join(dir, "server.rb")
@@ -280,6 +300,7 @@ class CLITest < Minitest::Test
       assert_equal "No routes registered.\n", run_routes(dir, "empty.rb")[1]
     end
   end
+
   def server_cli(dir, calls, err: StringIO.new, out: StringIO.new)
     runner = lambda do |options|
       calls << options

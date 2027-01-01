@@ -5,6 +5,7 @@ require_relative "version"
 require_relative "error"
 require_relative "runtime_builder"
 require_relative "generator"
+require_relative "load_path"
 
 module Rutilus
   # Command-line interface exposing Ruby-first commands (`bundle exec rutilus ...`)
@@ -276,7 +277,9 @@ module Rutilus
     def load_app(path)
       require_relative "../rutilus"
 
-      result = Dir.chdir(@cwd) { RubyVM::InstructionSequence.compile_file(path).eval }
+      result = Rutilus.with_load_path(File.dirname(path)) do
+        Dir.chdir(@cwd) { RubyVM::InstructionSequence.compile_file(path).eval }
+      end
       [result, defined?(::APP) ? ::APP : nil].find { |candidate| candidate.is_a?(Rutilus::App) }
     end
 

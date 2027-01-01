@@ -2,6 +2,7 @@
 
 require "stringio"
 require_relative "error"
+require_relative "load_path"
 require_relative "rack_adapter"
 
 module Rutilus
@@ -47,11 +48,15 @@ module Rutilus
         @root = File.dirname(@path)
         @constants = Object.constants
         @features = $LOADED_FEATURES.dup
+        # App files seen so far, kept so that a failed reload still watches them.
+        @dependencies = Set.new
       end
 
       # The app is the value of the file's last expression, or else APP.
       def load
-        result = Dir.chdir(@root) { RubyVM::InstructionSequence.compile_file(@path).eval }
+        result = Rutilus.with_load_path(@root) do
+          Dir.chdir(@root) { RubyVM::InstructionSequence.compile_file(@path).eval }
+        end
         app = [result, Object.const_defined?(:APP, false) ? Object.const_get(:APP) : nil]
               .find { |candidate| candidate.is_a?(Rutilus::App) }
         return app if app
@@ -73,16 +78,48 @@ module Rutilus
 
       # Changes whenever a watched source or view is added, removed, or edited.
       def fingerprint
-        files = [@path, *Dir.glob(["app/**/*.rb", "views/**/*"], base: @root).map { |f| File.join(@root, f) }]
-        files.sort.filter_map do |file|
-          stat = File.stat(file)
-          [file, stat.mtime.to_r, stat.size] if stat.file?
-        rescue Errno::ENOENT
-          nil
-        end
+        files = Dir.glob(["app/**/*.rb", "views/**/*"], base: @root).map { |f| File.join(@root, f) }
+        stamp_new({}, [@path, *files, *@dependencies])
+      end
+
+      # Start watching the app files required so far, plus those involved in
+      # `error`. Known stamps in `fingerprint` are kept, so that an edit made
+      # while loading is still noticed.
+      def track(fingerprint, error = nil)
+        files = ($LOADED_FEATURES - @features) + failed_files(error)
+        files.select! { |file| app_source?(file) }
+        @dependencies.merge(files)
+        stamp_new(fingerprint, files)
       end
 
       private
+
+      def stamp_new(fingerprint, files)
+        files.each do |file|
+          next if fingerprint.key?(file)
+
+          stat = File.stat(file)
+          fingerprint[file] = [stat.mtime.to_r, stat.size] if stat.file?
+        rescue Errno::ENOENT, Errno::ENOTDIR
+          next
+        end
+        fingerprint
+      end
+
+      # Files that never made it into $LOADED_FEATURES: the one with a syntax
+      # error, a missing one, or one that raised while loading.
+      def failed_files(error)
+        return [] unless error
+
+        files = Array(error.backtrace_locations).filter_map(&:absolute_path)
+        path = error.path if error.respond_to?(:path)
+        return files unless path.is_a?(String)
+
+        path = File.expand_path(path, @root)
+        files << path
+        files << "#{path}.rb" if File.extname(path).empty?
+        files
+      end
 
       # Code belonging to the app, as opposed to gems (even vendored ones).
       def app_source?(file)
@@ -133,8 +170,9 @@ module Rutilus
     def bind(started_at: monotonic, announce: true)
       require "socket"
 
-      @fingerprint = @loader&.fingerprint
+      before = @loader&.fingerprint
       @adapter = RackAdapter.new(@loader ? @loader.load : @app, **@adapter_options)
+      @fingerprint = @loader&.track(before)
       @server = TCPServer.new(@host, @port)
       @port = @server.addr[1]
       log_banner(started_at) if announce
@@ -222,6 +260,8 @@ module Rutilus
         yield adapter
       ensure
         @state.synchronize do
+          # Also watch files the app required while handling the request.
+          @loader.track(@fingerprint) if @reload && @adapter
           @active -= 1
           @idle.broadcast if @active.zero?
         end
@@ -239,8 +279,10 @@ module Rutilus
       @adapter = nil
       @loader.unload
       @adapter = RackAdapter.new(@loader.load, **@adapter_options)
+      @loader.track(@fingerprint)
       log("Reloaded #{@loader.path}")
     rescue StandardError, ScriptError => e
+      @loader.track(@fingerprint, e)
       @stderr.puts("[rutilus] Reload failed: #{e.full_message(highlight: false)}")
     end
 

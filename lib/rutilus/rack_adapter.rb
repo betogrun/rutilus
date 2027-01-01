@@ -5,6 +5,7 @@ require "monitor"
 require_relative "error"
 require_relative "security"
 require_relative "local_effects"
+require_relative "response"
 
 module Rutilus
   # Rack application that runs a Rutilus::App on native CRuby, mirroring the
@@ -135,22 +136,27 @@ module Rutilus
       object = @effects.r2_stream(step["binding"], step["key"])
       return plain(404, "Not Found", method) unless object
 
+      streaming = false
       headers = response_headers(step["headers"])
       status = step["status"]
+      # Stored metadata never went through Response, so validate it here.
       content_type = object.http_metadata["contentType"]
-      headers["content-type"] ||= content_type if content_type
-      headers["etag"] ||= %("#{object.etag}") if object.etag
+      headers["content-type"] ||= Response.validate_header_value!(content_type.to_s) if content_type
+      headers["etag"] ||= Response.validate_header_value!(%("#{object.etag}")) if object.etag
       headers["content-length"] = object.size.to_s
 
       if method == "HEAD" || NULL_BODY_STATUSES.include?(status)
-        object.io.close
         headers.delete("content-type") if [204, 304].include?(status)
         headers.delete("content-length") if [204, 304].include?(status)
         headers["content-length"] = "0" if status == 205
         return [status, headers, []]
       end
 
+      streaming = true
       [status, headers, IOBody.new(object.io)]
+    ensure
+      # Unless the response body now owns the IO, close it (also on errors).
+      object.io.close if object && !streaming
     end
 
     def response_headers(source)

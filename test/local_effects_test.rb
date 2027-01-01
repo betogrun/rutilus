@@ -110,10 +110,80 @@ class LocalEffectsTest < Minitest::Test
 
       assert_equal ["store"], Dir.children(dir)
       files = Dir.glob("**/*", base: root).select { |f| File.file?(File.join(root, f)) }
-      assert(files.all? { |f| f.match?(%r{\A[\w-]+/\h{64}\.(bin|json)\z}) })
+      assert(files.all? { |f| f.match?(%r{\A[bh]-[\w-]+/\h{64}(\.\h{16}\.bin|\.json)\z}) })
       assert_raises(Rutilus::Error) { effects.call(E.r2_put(binding: :FILES, key: "", value: "x")) }
     end
   end
+
+  def test_plain_and_hashed_binding_names_never_collide
+    digest = Digest::SHA256.hexdigest("ab.cd")[0, 24]
+    bindings = ["ab.cd", "binding-#{digest}", "h-#{digest}", "b-ab"]
+    names = bindings.map { |binding| Rutilus::LocalEffects.safe_name(binding) }
+    assert_equal bindings.size, names.uniq.size
+
+    Dir.mktmpdir do |dir|
+      effects = Rutilus::LocalEffects.new(storage_dir: dir)
+      bindings.each { |binding| effects.call(E.r2_put(binding: binding, key: "k", value: binding)) }
+      bindings.each { |binding| assert_equal binding, effects.call(E.r2_get(binding: binding, key: "k")) }
+    end
+  end
+
+  def test_failed_storage_commit_keeps_the_previous_snapshot
+    Dir.mktmpdir do |dir|
+      effects = Rutilus::LocalEffects.new(storage_dir: dir)
+      effects.call(E.r2_put(binding: :F, key: "k", value: "old", content_type: "text/old"))
+      before = Dir.glob("**/*", base: dir).sort
+
+      original = File.method(:rename)
+      verbose, $VERBOSE = $VERBOSE, nil
+      begin
+        File.define_singleton_method(:rename) { |*| raise Errno::EIO }
+        assert_raises(Errno::EIO) do
+          effects.call(E.r2_put(binding: :F, key: "k", value: "new", content_type: "text/new"))
+        end
+      ensure
+        File.define_singleton_method(:rename, original)
+        $VERBOSE = verbose
+      end
+
+      assert_equal before, Dir.glob("**/*", base: dir).sort
+      assert_snapshot effects, "old", "text/old"
+    end
+  end
+
+  def test_concurrent_readers_see_matching_bytes_and_metadata
+    Dir.mktmpdir do |dir|
+      writer = Rutilus::LocalEffects.new(storage_dir: dir)
+      reader = Rutilus::LocalEffects.new(storage_dir: dir)
+      writer.call(E.r2_put(binding: :F, key: "k", value: "0", content_type: "v/0"))
+      thread = Thread.new do
+        1.upto(200) { |i| writer.call(E.r2_put(binding: :F, key: "k", value: i.to_s * i, content_type: "v/#{i}")) }
+      end
+
+      while thread.alive?
+        object = reader.r2_stream(:F, "k")
+        body = object.io.read
+        object.io.close
+        version = object.http_metadata["contentType"].delete_prefix("v/").to_i
+
+        assert_equal version.zero? ? "0" : version.to_s * version, body
+        assert_equal Digest::MD5.hexdigest(body), object.etag
+      end
+      thread.join
+
+      assert_equal 1, Dir.glob("**/*.bin", base: dir).size, "superseded data files are removed"
+      refute reader.call(effect("r2_head", binding: "F", key: "k")).key?("data")
+    end
+  end
+
+  def assert_snapshot(effects, body, content_type)
+    object = effects.r2_stream(:F, "k")
+    assert_equal [body, content_type, Digest::MD5.hexdigest(body)],
+                 [object.io.read, object.http_metadata["contentType"], object.etag]
+  ensure
+    object&.io&.close
+  end
+  private :assert_snapshot
 
   def test_storage_seed_in_memory
     effects = memory(r2: { FILES: { "k" => { body: "v", http_metadata: { content_type: "a/b" } } } })
@@ -127,8 +197,9 @@ class LocalEffectsTest < Minitest::Test
     with_http(reply) do |url, requests|
       result = memory.call(E.fetch(url: "#{url}/p?q=1", method: :post, headers: { "X-Test" => "1" }, body: "data"))
 
-      assert_equal [true, 201, "ok"], result.values_at("ok", "status", "body")
+      assert_equal [201, "ok"], result.values_at("status", "body")
       assert_equal "yes", result["headers"]["x-reply"]
+      assert_equal %w[status headers body], result.keys
       assert requests.first.start_with?("POST /p?q=1 HTTP/1.1")
       assert_match(/^x-test: 1\r$/i, requests.first)
       assert requests.first.end_with?("data")
@@ -141,7 +212,7 @@ class LocalEffectsTest < Minitest::Test
     with_http(redirect, missing) do |url, requests|
       result = memory.call(E.fetch(url: url, method: "POST", body: "x"))
 
-      assert_equal [false, 404, "nope"], result.values_at("ok", "status", "body")
+      assert_equal [404, "nope"], result.values_at("status", "body")
       assert requests.last.start_with?("GET /next ")
     end
 
@@ -157,7 +228,7 @@ class LocalEffectsTest < Minitest::Test
 
     effects = memory(fetcher: ->(payload) { { status: 202, body: payload[:url] } })
     result = effects.call(E.fetch(url: "http://x.test"))
-    assert_equal({ "ok" => true, "status" => 202, "headers" => {}, "body" => "http://x.test" }, result)
+    assert_equal({ "status" => 202, "headers" => {}, "body" => "http://x.test" }, result)
   end
 
   def test_d1_uses_stubs_and_reports_unconfigured_bindings

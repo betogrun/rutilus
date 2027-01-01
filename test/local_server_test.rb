@@ -151,6 +151,59 @@ class LocalServerTest < Minitest::Test
     assert_equal "one", get("/").body
   end
 
+  def test_reloads_and_recovers_helpers_outside_app
+    write("lib/helper.rb", "module Helper\n  TEXT = \"one\"\nend\n")
+    write("app.rb", <<~RUBY)
+      require_relative "lib/helper"
+      APP = Rutilus::App.new
+      APP.get("/") { |c| c.text(Helper::TEXT) }
+      APP.get("/lazy") do |c|
+        require_relative "lib/lazy"
+        c.text(Lazy::TEXT)
+      end
+      APP.itself
+    RUBY
+    write("lib/lazy.rb", "module Lazy\n  TEXT = \"lazy\"\nend\n")
+    start_server
+    assert_equal "one", get("/").body
+
+    write("lib/helper.rb", "module Helper\n  TEXT = \"second\"\nend\n")
+    assert_equal "second", get("/").body
+
+    write("lib/helper.rb", "module Helper\n  TEXT = (\n")
+    assert_equal "500", get("/").code
+    assert_equal "500", get("/").code
+    write("lib/helper.rb", "module Helper\n  TEXT = \"fixed\"\nend\n")
+    assert_equal "fixed", get("/").body
+
+    assert_equal "lazy", get("/lazy").body
+    write("lib/lazy.rb", "module Lazy\n  TEXT = \"lazier\"\nend\n")
+    assert_equal "lazier", get("/lazy").body
+  end
+
+  def test_recovers_when_a_new_dependency_is_broken_or_missing
+    start_server
+    source = APP_SOURCE.sub("APP =", "require_relative \"lib/extra\"\nAPP =")
+
+    write("app.rb", source)
+    assert_equal "500", get("/").code
+    write("lib/extra.rb", "def (\n")
+    assert_equal "500", get("/").code
+    write("lib/extra.rb", "# fixed\n")
+    assert_equal "one", get("/").body
+  end
+
+  def test_loads_apps_that_require_from_the_app_root
+    write("app.rb", APP_SOURCE.sub('require_relative "app/greeting"', 'require "app/greeting"'))
+    load_path = $LOAD_PATH.dup
+    start_server
+
+    assert_equal "one", get("/").body
+    write("app/greeting.rb", "module Greeting\n  TEXT = \"second\"\nend\n")
+    assert_equal "second", get("/").body
+    assert_equal load_path, $LOAD_PATH
+  end
+
   def test_no_reload_keeps_the_loaded_app
     start_server(reload: false)
     write("app/greeting.rb", "module Greeting\n  TEXT = \"second\"\nend\n")

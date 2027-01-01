@@ -31,11 +31,12 @@ module Rutilus
     end
 
     # Directory or file name for a binding that can never leave its parent.
+    # Plain names ("b-") and hashed names ("h-") live in disjoint namespaces.
     def self.safe_name(binding)
       name = binding.to_s
-      return name if name.match?(/\A[A-Za-z0-9_-]{1,64}\z/)
+      return "b-#{name}" if name.match?(/\A[A-Za-z0-9_-]{1,64}\z/)
 
-      "binding-#{Digest::SHA256.hexdigest(name)[0, 24]}"
+      "h-#{Digest::SHA256.hexdigest(name)[0, 24]}"
     end
 
     # In-memory object storage, used when `storage_dir:` is nil.
@@ -53,8 +54,8 @@ module Rutilus
       end
 
       def open(bucket, key)
-        entry = @buckets[bucket][key]
-        entry && StringIO.new(entry.first.dup)
+        body, meta = @buckets[bucket][key]
+        body && [meta, StringIO.new(body.dup)]
       end
 
       def delete(bucket, key)
@@ -69,6 +70,10 @@ module Rutilus
     # Disk object storage. File names are digests of the object key, so no key
     # ("../..", absolute paths, NUL bytes) can escape the bucket directory, and
     # keys such as "a" and "a/b" can coexist.
+    #
+    # Each write stores the bytes in a new immutable data file, then renames a
+    # JSON manifest naming that file into place. That rename is the only commit
+    # point, so readers always see matching bytes and metadata.
     class DiskStore
       def initialize(root)
         @root = File.expand_path(root)
@@ -76,49 +81,96 @@ module Rutilus
 
       def write(bucket, key, body, meta)
         require "fileutils"
-        FileUtils.mkdir_p(File.join(@root, LocalEffects.safe_name(bucket)))
-        replace(path(bucket, key, "bin"), body.b)
-        replace(path(bucket, key, "json"), JSON.generate(meta))
-      end
+        FileUtils.mkdir_p(directory(bucket))
+        target = manifest(bucket, key)
+        previous = read_meta(target)
+        data = "#{Digest::SHA256.hexdigest(key)}.#{SecureRandom.hex(8)}.bin"
+        temporary = "#{target}.#{SecureRandom.hex(6)}.tmp"
+        committed = false
 
-      def meta(bucket, key)
-        return nil unless File.file?(path(bucket, key, "bin"))
-
-        read_meta(path(bucket, key, "json"))
-      end
-
-      def open(bucket, key)
-        File.open(path(bucket, key, "bin"), "rb")
-      rescue Errno::ENOENT
-        nil
-      end
-
-      def delete(bucket, key)
-        %w[json bin].each do |extension|
-          File.delete(path(bucket, key, extension))
-        rescue Errno::ENOENT
-          nil
+        begin
+          File.binwrite(File.join(directory(bucket), data), body.b)
+          File.binwrite(temporary, JSON.generate(meta.merge("data" => data)))
+          File.rename(temporary, target)
+          committed = true
+        ensure
+          if committed
+            discard_data(bucket, previous)
+          else
+            discard(temporary)
+            discard(File.join(directory(bucket), data))
+          end
         end
       end
 
-      def list(bucket)
-        directory = File.join(@root, LocalEffects.safe_name(bucket))
-        return [] unless Dir.exist?(directory)
+      def meta(bucket, key)
+        stored_meta(manifest(bucket, key))
+      end
 
-        Dir.children(directory).grep(/\.json\z/).filter_map { |name| read_meta(File.join(directory, name)) }
+      # `[meta, io]` from one consistent snapshot, or nil.
+      def open(bucket, key)
+        snapshot(manifest(bucket, key)) { |meta, data| [meta, File.open(data, "rb")] }
+      end
+
+      def delete(bucket, key)
+        previous = read_meta(manifest(bucket, key))
+        discard(manifest(bucket, key))
+        discard_data(bucket, previous)
+      end
+
+      def list(bucket)
+        return [] unless Dir.exist?(directory(bucket))
+
+        Dir.children(directory(bucket)).grep(/\.json\z/).filter_map do |name|
+          stored_meta(File.join(directory(bucket), name))
+        end
       end
 
       private
 
-      def path(bucket, key, extension)
-        File.join(@root, LocalEffects.safe_name(bucket), "#{Digest::SHA256.hexdigest(key)}.#{extension}")
+      def directory(bucket)
+        File.join(@root, LocalEffects.safe_name(bucket))
       end
 
-      # Write then rename, so readers never observe a partial file.
-      def replace(target, content)
-        temporary = "#{target}.#{SecureRandom.hex(6)}.tmp"
-        File.binwrite(temporary, content)
-        File.rename(temporary, target)
+      def manifest(bucket, key)
+        File.join(directory(bucket), "#{Digest::SHA256.hexdigest(key)}.json")
+      end
+
+      def stored_meta(file)
+        snapshot(file) do |meta, data|
+          File.stat(data)
+          meta
+        end
+      end
+
+      # Yield the metadata and data path of a manifest. A concurrent writer may
+      # remove the data file after the manifest was read, so read it again until
+      # it stops changing.
+      def snapshot(file)
+        missing = nil
+
+        loop do
+          meta = read_meta(file)
+          data = meta && meta["data"]
+          return nil if data.nil? || data == missing
+
+          begin
+            return yield(meta.except("data"), File.join(File.dirname(file), File.basename(data)))
+          rescue Errno::ENOENT
+            missing = data
+          end
+        end
+      end
+
+      def discard_data(bucket, meta)
+        discard(File.join(directory(bucket), File.basename(meta["data"]))) if meta && meta["data"]
+      end
+
+      # Best effort: a leftover file is never referenced again.
+      def discard(file)
+        File.delete(file)
+      rescue SystemCallError
+        nil
       end
 
       def read_meta(file)
@@ -175,13 +227,10 @@ module Rutilus
     # The object behind an `r2_stream` response, or nil when it does not exist.
     def r2_stream(binding, key)
       bucket = binding.to_s
-      @storage_lock.synchronize do
-        meta = @store.meta(bucket, key.to_s)
-        io = meta && @store.open(bucket, key.to_s)
-        next nil unless io
+      meta, io = @storage_lock.synchronize { @store.open(bucket, key.to_s) }
+      return nil unless io
 
-        StoredObject.new(io: io, size: io.size, etag: meta["etag"], http_metadata: meta["httpMetadata"])
-      end
+      StoredObject.new(io: io, size: io.size, etag: meta["etag"], http_metadata: meta["httpMetadata"])
     end
 
     private
@@ -313,7 +362,7 @@ module Rutilus
 
     # Text like `obj.text()` in the Worker host; `r2_stream` serves raw bytes.
     def r2_get(bucket, payload)
-      io = @store.open(bucket, payload.fetch("key"))
+      _, io = @store.open(bucket, payload.fetch("key"))
       return nil unless io
 
       begin
@@ -405,10 +454,8 @@ module Rutilus
 
       response = @fetcher ? @fetcher.call(payload.transform_keys(&:to_sym)) : http_fetch(payload)
       response = response.transform_keys(&:to_s)
-      status = response.fetch("status", 200)
       {
-        "ok" => status.between?(200, 299),
-        "status" => status,
+        "status" => response.fetch("status", 200),
         "headers" => response["headers"] || {},
         "body" => response["body"].to_s
       }

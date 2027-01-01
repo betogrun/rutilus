@@ -93,17 +93,14 @@ class RackAdapterTest < Minitest::Test
         c.kv_put(:KV, "k", "v")
         before = [
           c.db_all(:DB, "SELECT"), c.db_first(:DB, "SELECT"), c.db_run(:DB, "SELECT")["success"],
-          c.storage_get(:F, "k"), c.storage_head(:F, "k")["size"],
-          c.storage_list(:F)["objects"].size, c.kv_list(:KV)["keys"].size
+          c.storage_get(:F, "k"), c.kv_get(:KV, "k")
         ]
-        c.storage_delete(:F, "k")
-        c.kv_delete(:KV, "k")
-        c.json(before + [c.storage_get(:F, "k"), c.kv_get(:KV, "k")])
+        c.json(before)
       end
     end
 
     assert_equal "<p>&lt;</p>", request(rack, "GET", "/erb")[2]
-    expected = [[{ "n" => 1 }], { "n" => 1 }, true, "body", 4, 1, 1, nil, nil]
+    expected = [[{ "n" => 1 }], { "n" => 1 }, true, "body", "v"]
     assert_equal expected, JSON.parse(request(rack, "GET", "/all")[2])
   end
 
@@ -123,6 +120,36 @@ class RackAdapterTest < Minitest::Test
     status, headers, body = request(rack, "HEAD", "/a")
     assert_equal [200, "2", ""], [status, headers["content-length"], body]
     assert_equal [404, "Not Found"], request(rack, "GET", "/zzz").values_at(0, 2)
+  end
+
+  def test_context_exposes_only_effects_the_worker_implements
+    context = Rutilus::Context.new(nil)
+
+    %i[kv_delete kv_list r2_delete r2_head r2_list storage_delete storage_head storage_list].each do |name|
+      refute_respond_to context, name
+    end
+  end
+
+  def test_storage_stream_rejects_unsafe_metadata_and_closes_the_io
+    ["text/plain\r\nx-evil: 1", "text/\nplain", "text/\0plain", "text/\x01plain"].each do |content_type|
+      io = StringIO.new("data")
+      object = Rutilus::LocalEffects::StoredObject.new(
+        io: io, size: 4, etag: "abc", http_metadata: { "contentType" => content_type }
+      )
+      effects = Rutilus::LocalEffects.new(storage_dir: nil)
+      effects.define_singleton_method(:r2_stream) { |*| object }
+      rack = adapter(effects: effects) { |app| app.get("/") { |c| c.storage_stream(:F, "k") } }
+
+      %w[GET HEAD].each do |method|
+        io = StringIO.new("data")
+        object = object.with(io: io)
+        status, headers, = request(rack, method, "/")
+
+        assert_equal 500, status, content_type.inspect
+        assert_equal "text/plain; charset=utf-8", headers["content-type"]
+        assert io.closed?, "IO left open"
+      end
+    end
   end
 
   def test_effect_limit_returns_500_and_releases_the_fiber

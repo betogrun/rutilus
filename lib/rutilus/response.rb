@@ -7,7 +7,19 @@ module Rutilus
     # Header names must be RFC 9110 tokens.
     HEADER_NAME_REGEX = /\A[a-zA-Z0-9!#$%&'*+\-.^_`|~]+\z/
 
+    # Control characters (CR, LF, NUL, ...). HTAB is legal in a field value.
+    INVALID_HEADER_VALUE_REGEX = /[\x00-\x08\x0A-\x1F\x7F]/n
+
     attr_reader :status, :headers, :body, :directive
+
+    # Return `value`, or raise ArgumentError if it cannot be sent in a header.
+    def self.validate_header_value!(value)
+      if value.b.match?(INVALID_HEADER_VALUE_REGEX)
+        raise ArgumentError, "Invalid header value: CR, LF, NUL, and other control characters are not permitted"
+      end
+
+      value
+    end
 
     def initialize(status: 200, headers: {}, body: "", directive: nil)
       @status = Integer(status)
@@ -74,11 +86,7 @@ module Rutilus
     end
 
     def validate_header_value!(value)
-      if value.include?("\r") || value.include?("\n") || value.include?("\0")
-        raise ArgumentError, "Invalid header value: CR, LF, and NUL characters are not permitted"
-      end
-
-      value
+      self.class.validate_header_value!(value)
     end
   end
 end
