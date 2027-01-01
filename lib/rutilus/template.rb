@@ -58,6 +58,14 @@ module Rutilus
         Template.escape(value)
       end
 
+      # Render a registered partial view. Its output is already escaped, so it is
+      # returned as trusted HTML. Only the given locals are visible inside it.
+      def partial(name, locals: {})
+        raise Error, "Cannot render partial #{name.inspect} without a request context" unless @context
+
+        Template.raw(Template.render(@context.resolve_partial(name), locals: locals, context: @context))
+      end
+
       def render_with(erb, &block)
         erb.result(binding_for(&block))
       end

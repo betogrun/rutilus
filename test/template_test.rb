@@ -109,4 +109,40 @@ class TemplateTest < Minitest::Test
     end
     assert_equal "<i>", Rutilus::Template.raw(mutable)
   end
+
+  def partial_app(views)
+    app = Rutilus::App.new(views: views)
+    app.get("/") { |c| c.erb(:page, locals: { title: "<x> & y" }) }
+    app.on_error { |err, c| c.text(err.message, status: 500) }
+    Rutilus::TestRunner.new(app).get("/")
+  end
+
+  def test_partials_escape_values_without_double_escaping_markup
+    res = partial_app(
+      "page" => "<%= partial(:nav, locals: { title: title }) %><%= partial('shared/foot') %>",
+      "_nav.html.erb" => "<nav><%= title %></nav>",
+      "shared/_foot.html.erb" => "<footer><%= partial(:mark) %></footer>",
+      "mark" => "<i>ok</i>"
+    )
+
+    assert_equal 200, res[:status]
+    assert_equal "<nav>&lt;x&gt; &amp; y</nav><footer><i>ok</i></footer>", res[:body]
+  end
+
+  def test_partial_prefers_the_exact_name
+    res = partial_app("page" => "<%= partial(:nav) %>", "nav" => "exact", "_nav" => "underscored")
+
+    assert_equal "exact", res[:body]
+  end
+
+  def test_missing_partial_raises_a_clear_error
+    res = partial_app("page" => "<%= partial('shared/none') %>")
+
+    assert_equal 500, res[:status]
+    assert_equal 'Partial not found: "shared/none"', res[:body]
+  end
+
+  def test_partial_requires_a_context
+    assert_raises(Rutilus::Error) { Rutilus::Template.render("<%= partial(:nav) %>") }
+  end
 end
