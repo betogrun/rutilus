@@ -9,13 +9,18 @@ module Rutilus
   class App
     HTTP_METHODS = %w[get post put patch delete head options all].freeze
 
+    # Route handler owned by a mounted sub-app. Keeping the owner lets the route
+    # execute inside the sub-app's own middlewares, views, and error handler.
+    MountedHandler = Data.define(:app, :handler)
+    private_constant :MountedHandler
+
     attr_reader :views
 
     def initialize(views: nil)
       @router = Router.new
       @middlewares = []
       @not_found_handler = ->(c) { c.not_found }
-      @error_handler = ->(_err, c) { c.text("Internal Server Error", status: 500) }
+      @error_handler = nil
       @fibers = {}
       @next_fiber_id = 0
       @views = load_initial_views(views)
@@ -45,11 +50,16 @@ module Rutilus
     end
 
     # Mount routes from another Rutilus::App under a path prefix.
+    #
+    # Mounted routes run inside the sub-app's middleware chain, nested within this
+    # app's chain. The sub-app's views take precedence over this app's views, and
+    # errors go to the sub-app's `on_error` handler, or to this app's when the
+    # sub-app does not define one.
     def route(prefix, sub_app)
       clean_prefix = prefix.to_s.sub(%r{/*\z}, "")
       sub_app.router.routes.each do |r|
         joined = r.pattern == "/" ? (clean_prefix.empty? ? "/" : clean_prefix) : "#{clean_prefix}#{r.pattern}"
-        @router.add(r.method, joined, r.handler)
+        @router.add(r.method, joined, MountedHandler.new(app: sub_app, handler: r.handler))
       end
       self
     end
@@ -59,6 +69,8 @@ module Rutilus
       self
     end
 
+    # Register the error handler. Its response still travels back through the
+    # middlewares surrounding the point of failure, so headers set there apply.
     def on_error(&block)
       @error_handler = block if block
       self
@@ -100,12 +112,12 @@ module Rutilus
 
     # JSON bridge helpers for the JS/WASM edge host.
     def start_json(request_json)
-      JSON.generate(start(JSON.parse(request_json)))
+      serialize_step(start(JSON.parse(request_json)))
     end
 
     def resume_json(fiber_id, result_json)
       result = result_json.nil? || result_json.empty? ? nil : JSON.parse(result_json)
-      JSON.generate(resume(fiber_id, result))
+      serialize_step(resume(fiber_id, result))
     end
 
     def cancel_json(fiber_id)
@@ -116,6 +128,22 @@ module Rutilus
 
     attr_reader :router
 
+    # Run a handler inside this app's middleware chain. Every boundary returns a
+    # Response: plain values are normalized and errors are converted in place, so
+    # outer middlewares can always rely on the Response API.
+    #
+    # `fallback` is the enclosing app's error recovery when this app is mounted.
+    def execute(ctx, handler, fallback: nil)
+      recovery = ->(err) { recover_from(err, ctx, fallback) }
+      endpoint = guard(recovery) { call_handler(handler, ctx, recovery) }
+
+      chain = @middlewares.reverse.reduce(endpoint) do |nxt, mw|
+        guard(recovery) { mw.call(ctx, nxt) }
+      end
+
+      chain.call
+    end
+
     private
 
     def allocate_fiber_id
@@ -123,48 +151,90 @@ module Rutilus
       @next_fiber_id.to_s
     end
 
-    def step_fiber(fiber_id, fiber, *args)
-      yielded = fiber.resume(*args)
+    # Serialize a step for the host. If serialization fails, the host never learns
+    # the fiber_id and cannot cancel it, so the suspended Fiber is released here.
+    def serialize_step(step)
+      serialized = JSON.generate(step)
+    ensure
+      cancel(step[:fiber_id]) if serialized.nil? && step[:fiber_id]
+    end
 
-      if yielded.is_a?(Effect)
-        yielded.to_h.merge(fiber_id: fiber_id)
-      else
-        @fibers.delete(fiber_id)
-        normalize_response(yielded).to_h
-      end
-    rescue StandardError
-      @fibers.delete(fiber_id)
-      raise
+    def step_fiber(fiber_id, fiber, *args)
+      suspended = false
+      yielded = fiber.resume(*args)
+      return normalize_response(yielded).to_h unless yielded.is_a?(Effect)
+
+      step = yielded.to_h.merge(fiber_id: fiber_id)
+      suspended = true
+      step
+    ensure
+      # Runs for every exit path, including non-StandardError exceptions such as
+      # SystemStackError, so only cleanly suspended Fibers stay tracked.
+      @fibers.delete(fiber_id) unless suspended
     end
 
     def dispatch(req)
-      match = @router.match(req.method, req.path)
-      matched_req = match ? req.with_params(match.params) : req
-      ctx = Context.new(matched_req, views: @views)
-
-      endpoint =
-        if match
-          -> { match.handler.call(ctx) }
-        else
-          -> { @not_found_handler.call(ctx) }
+      response =
+        begin
+          match = @router.match(req.method, req.path)
+          ctx = Context.new(match ? req.with_params(match.params) : req, views: @views)
+          execute(ctx, match ? match.handler : @not_found_handler)
+        rescue StandardError, ScriptError => e
+          recover_from(e, ctx || Context.new(req, views: @views), nil)
         end
 
-      chain = @middlewares.reverse.reduce(endpoint) do |nxt, mw|
-        -> { mw.call(ctx, nxt) }
+      req.method == "HEAD" ? response.without_body : response
+    end
+
+    def call_handler(handler, ctx, recovery)
+      return handler.call(ctx) unless handler.is_a?(MountedHandler)
+
+      sub_ctx = ctx.with_views(handler.app.views)
+      handler.app.execute(sub_ctx, handler.handler, fallback: recovery)
+    end
+
+    # Wrap a block so it always returns a Response. ScriptError is included
+    # because ERB templates are compiled at render time and may raise SyntaxError.
+    def guard(recovery)
+      lambda do
+        normalize_response(yield)
+      rescue StandardError, ScriptError => e
+        recovery.call(e)
+      end
+    end
+
+    # Convert an error into a Response, trying this app's handler first, then the
+    # enclosing app's recovery, and finally the generic response. An error raised
+    # by a handler is passed on and keeps the original error as its `cause`.
+    def recover_from(err, ctx, fallback)
+      if @error_handler
+        begin
+          return normalize_response(@error_handler.call(err, ctx))
+        rescue StandardError, ScriptError => handler_error
+          err = handler_error
+        end
       end
 
-      normalize_response(chain.call)
-    rescue StandardError => e
-      normalize_response(@error_handler.call(e, ctx || Context.new(req, views: @views)))
+      fallback ? fallback.call(err) : default_error_response(err, ctx)
+    end
+
+    # Log the full error for operators while keeping details out of the response.
+    def default_error_response(err, ctx)
+      warn err.full_message(highlight: false)
+      ctx.text("Internal Server Error", status: 500)
     end
 
     def load_initial_views(views)
-      if views.is_a?(String)
+      host_views = $rutilus_views if defined?($rutilus_views) && $rutilus_views.is_a?(Hash)
+
+      # The Workers host has no views directory on disk and injects the bundled
+      # templates instead, so `views: "views"` works there and in native CRuby.
+      if host_views && (views.nil? || (views.is_a?(String) && !Dir.exist?(views)))
+        Template.normalize_views(host_views)
+      elsif views.is_a?(String)
         Template.load_dir(views)
       elsif views.is_a?(Hash)
         Template.normalize_views(views)
-      elsif defined?($rutilus_views) && $rutilus_views.is_a?(Hash)
-        Template.normalize_views($rutilus_views)
       else
         {}
       end

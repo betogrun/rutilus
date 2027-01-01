@@ -26,7 +26,7 @@ end
 # Exercises safe-by-default ERB rendering (HTML-escaped automatically).
 APP.get "/hello/:name" do |c|
   c.erb(
-    "<h1>Hello, <%= name %>!</h1><p>Ruby <%= ruby_version %></p>",
+    inline: "<h1>Hello, <%= name %>!</h1><p>Ruby <%= ruby_version %></p>",
     locals: { name: c.req.param(:name), ruby_version: RUBY_VERSION }
   )
 end
