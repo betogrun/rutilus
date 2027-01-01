@@ -2,10 +2,12 @@
 
 require "json"
 require_relative "version"
+require_relative "runtime_builder"
+require_relative "generator"
 
 module Rutilus
   # Command-line interface exposing Ruby-first commands (`bundle exec rutilus ...`)
-  # that wrap local testing and Cloudflare Workers `cf` workflows.
+  # that wrap local testing, scaffolding, and Cloudflare Workers `cf` workflows.
   class CLI
     WORKER_COMMANDS = %w[dev build deploy].freeze
 
@@ -27,6 +29,8 @@ module Rutilus
       when "version", "-v", "--version"
         @stdout.puts("rutilus #{Rutilus::VERSION} (ruby #{RUBY_VERSION})")
         0
+      when "new"
+        run_new(args)
       when *WORKER_COMMANDS
         run_worker_command(command, args)
       when "typecheck"
@@ -64,14 +68,42 @@ module Rutilus
         File.file?(File.join(dir, "cloudflare.config.ts"))
     end
 
-    def package_scripts(dir)
-      pkg_path = File.join(dir, "package.json")
-      return {} unless File.file?(pkg_path)
+    def run_new(args)
+      rutilus_path = nil
+      positional = []
 
-      parsed = JSON.parse(File.read(pkg_path, encoding: "UTF-8"))
-      parsed["scripts"].is_a?(Hash) ? parsed["scripts"] : {}
-    rescue JSON::ParserError
-      {}
+      while (arg = args.shift)
+        if arg == "--rutilus-path"
+          rutilus_path = args.shift
+        else
+          positional << arg
+        end
+      end
+
+      target = positional.first
+      if target.nil? || target.empty?
+        @stderr.puts("Usage: rutilus new <app-name>")
+        return 1
+      end
+
+      target_dir = File.expand_path(target, @cwd)
+      Generator.new(target_dir, rutilus_path: rutilus_path, stdout: @stdout).create
+
+      rel = target == "." ? "." : target
+      @stdout.puts <<~NEXT
+
+        Created Rutilus app in #{target_dir}
+
+        Next steps:
+          #{rel == "." ? "" : "cd #{rel}\n          "}bundle install
+          npm install
+          bundle exec rutilus test
+          bundle exec rutilus dev
+      NEXT
+      0
+    rescue Error => e
+      @stderr.puts(e.message)
+      1
     end
 
     def run_worker_command(command, args)
@@ -86,14 +118,8 @@ module Rutilus
         return 1
       end
 
-      scripts = package_scripts(dir)
-      if scripts.key?("sync-core")
-        status = @runner.call(dir, ["npm", "run", "sync-core"])
-        return status unless status == 0
-      end
-
-      cf_cmd = ["npx", "cf", command, *args]
-      @runner.call(dir, cf_cmd)
+      RuntimeBuilder.prepare!(dir)
+      @runner.call(dir, ["npx", "cf", command, *args])
     end
 
     def run_typecheck
@@ -108,6 +134,7 @@ module Rutilus
         return 1
       end
 
+      RuntimeBuilder.prepare!(dir)
       @runner.call(dir, ["npm", "run", "typecheck"])
     end
 
@@ -134,9 +161,10 @@ module Rutilus
         Rutilus #{Rutilus::VERSION} — Sans-I/O Ruby web framework for Cloudflare Workers
 
         Usage:
-          bundle exec rutilus <command> [options]
+          rutilus <command> [options]
 
         Commands:
+          new <app-name>    Scaffold a new Rutilus application
           dev [args...]     Start the local Cloudflare Workers dev server (cf dev)
           build [args...]   Build the Worker bundle for production (cf build)
           deploy [args...]  Deploy the Worker to Cloudflare (cf deploy)

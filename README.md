@@ -44,10 +44,15 @@ app.get "/files/*path" do |c|
 end
 ```
 
-## Local Development & CLI
+## Quick Start
 
 ```bash
+gem install rutilus
+rutilus new my-app
+cd my-app
 bundle install
+npm install
+
 bundle exec rutilus test       # native CRuby unit tests (milliseconds)
 bundle exec rutilus dev        # local Cloudflare workerd server (cf dev)
 bundle exec rutilus build      # production bundle (cf build)
@@ -55,9 +60,11 @@ bundle exec rutilus deploy     # deploy to Cloudflare Workers (cf deploy)
 bundle exec rutilus typecheck  # TypeScript check on the Worker host
 ```
 
-## Cloudflare Workers Runtime
+## How the Cloudflare Runtime Works
 
-See [`runtime/cloudflare/`](runtime/cloudflare/) for the reusable `@rutilus/cloudflare` Worker host (`createWorker`) powered by `@ruby/3.4-wasm-wasi`, Vite, `@cloudflare/vite-plugin`, and the `cf` CLI. Install JS dependencies once with `npm install` inside the Worker directory, then use `bundle exec rutilus dev / build / deploy`.
+The `rutilus` gem embeds the thin Cloudflare Workers TypeScript host (`lib/rutilus/cloudflare/`) alongside the Ruby core (`lib/rutilus/*.rb`). Whenever you run `bundle exec rutilus dev`, `build`, `deploy`, or `typecheck`, Rutilus automatically synthesizes the gitignored `.rutilus/` directory from the installed gem — zero separate npm framework package required, and zero manual TypeScript needed for standard apps.
+
+See [`runtime/cloudflare/`](runtime/cloudflare/) for the repository's example Worker setup.
 
 ## Versioning & Changelog
 

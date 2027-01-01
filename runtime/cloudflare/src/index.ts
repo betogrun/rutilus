@@ -1,4 +1,4 @@
-import { createWorker } from "./worker";
+import { createWorker } from "../.rutilus/worker";
 import helloAppRb from "../../../examples/hello/app.rb?raw";
 
 export default createWorker({
