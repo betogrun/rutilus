@@ -9,13 +9,22 @@ module Rutilus
   class App
     HTTP_METHODS = %w[get post put patch delete head options all].freeze
 
-    def initialize
+    attr_reader :views
+
+    def initialize(views: nil)
       @router = Router.new
       @middlewares = []
       @not_found_handler = ->(c) { c.not_found }
       @error_handler = ->(_err, c) { c.text("Internal Server Error", status: 500) }
       @fibers = {}
       @next_fiber_id = 0
+      @views = load_initial_views(views)
+    end
+
+    # Register a named ERB view template on this app instance.
+    def register_view(name, source)
+      @views.merge!(Template.normalize_views(name.to_s => source.to_s))
+      self
     end
 
     HTTP_METHODS.each do |verb|
@@ -131,7 +140,7 @@ module Rutilus
     def dispatch(req)
       match = @router.match(req.method, req.path)
       matched_req = match ? req.with_params(match.params) : req
-      ctx = Context.new(matched_req)
+      ctx = Context.new(matched_req, views: @views)
 
       endpoint =
         if match
@@ -146,7 +155,19 @@ module Rutilus
 
       normalize_response(chain.call)
     rescue StandardError => e
-      normalize_response(@error_handler.call(e, ctx || Context.new(req)))
+      normalize_response(@error_handler.call(e, ctx || Context.new(req, views: @views)))
+    end
+
+    def load_initial_views(views)
+      if views.is_a?(String)
+        Template.load_dir(views)
+      elsif views.is_a?(Hash)
+        Template.normalize_views(views)
+      elsif defined?($rutilus_views) && $rutilus_views.is_a?(Hash)
+        Template.normalize_views($rutilus_views)
+      else
+        {}
+      end
     end
 
     def normalize_response(result)

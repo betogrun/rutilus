@@ -8,8 +8,9 @@ module Rutilus
   class Context
     attr_reader :req
 
-    def initialize(req)
+    def initialize(req, views: {})
       @req = req
+      @views = views
       @store = {}
     end
 
@@ -37,6 +38,23 @@ module Rutilus
         headers: { "content-type" => "text/html; charset=utf-8" }.merge(headers),
         body: body.to_s
       )
+    end
+
+    # Render an ERB template with automatic HTML escaping for `<%= ... %>`.
+    # Symbols look up registered views by name (e.g. `:index`); Strings resolve
+    # against registered views first and otherwise render as inline ERB.
+    def erb(template_or_name, locals: {}, layout: nil, status: 200, headers: {})
+      source = resolve_template(template_or_name)
+      rendered = Template.render(source, locals: locals, context: self)
+
+      if layout
+        layout_source = resolve_template(layout)
+        rendered = Template.render(layout_source, locals: locals, context: self) do
+          Template.raw(rendered)
+        end
+      end
+
+      html(rendered, status: status, headers: headers)
     end
 
     def json(data, status: 200, headers: {})
@@ -110,6 +128,22 @@ module Rutilus
 
     def parallel(effects)
       perform(Effect.parallel(effects))
+    end
+
+    private
+
+    def resolve_template(template_or_name)
+      if template_or_name.is_a?(Symbol)
+        key = template_or_name.to_s
+        return @views[key] if @views.key?(key)
+
+        raise Error, "Template not found: :#{key}"
+      end
+
+      str = template_or_name.to_s
+      return @views[str] if @views.key?(str)
+
+      str
     end
   end
 end
