@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Embedded the Cloudflare Workers TypeScript host (`lib/rutilus/cloudflare/`) directly inside the `rutilus` Ruby gem and added `Rutilus::RuntimeBuilder.prepare!` to auto-generate the gitignored `.rutilus/` runtime directory (`core-sources.ts`, `worker.ts`, `polyfills.ts`, `types.d.ts`, and `entry.ts`).
+- Added `rutilus new <app-name>` (`Rutilus::Generator`) to scaffold standalone Rutilus applications requiring zero separate npm framework packages and zero manual TypeScript boilerplate.
+
+### Changed
+- Updated `Rutilus::CLI` (`dev`, `build`, `deploy`, `typecheck`) to automatically prepare `.rutilus/` from the installed gem instead of running a separate `sync-core` Node script.
+- Simplified `runtime/cloudflare/` to consume `.rutilus/worker` generated from `lib/rutilus/cloudflare/`.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

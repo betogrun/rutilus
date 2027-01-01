@@ -1,18 +1,13 @@
 {
-  "name": "@rutilus/cloudflare",
+  "name": "rutilus-cloudflare-example",
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "exports": {
-    ".": "./src/worker.ts",
-    "./polyfills": "./src/polyfills.ts"
-  },
   "scripts": {
-    "sync-core": "node scripts/sync-core.mjs",
-    "dev": "npm run sync-core && cf dev",
-    "build": "npm run sync-core && cf build",
-    "deploy": "npm run sync-core && cf deploy",
-    "typecheck": "npm run sync-core && tsc --noEmit"
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@ruby/3.4-wasm-wasi": "^2.11.2",

@@ -17,3 +17,8 @@ declare module "*.rb?raw" {
   const source: string;
   export default source;
 }
+
+declare module "*.erb?raw" {
+  const source: string;
+  export default source;
+}

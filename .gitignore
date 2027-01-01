@@ -6,6 +6,7 @@ vendor/bundle/
 pkg/
 coverage/
 .cloudflare/
+.rutilus/
 runtime/cloudflare/node_modules/
 runtime/cloudflare/.wrangler/
 runtime/cloudflare/dist/

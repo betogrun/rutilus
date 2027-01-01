@@ -18,7 +18,8 @@ class CLITest < Minitest::Test
 
     out.reopen
     assert_equal 0, cli.run(["help"])
-    assert_includes out.string, "bundle exec rutilus <command>"
+    assert_includes out.string, "rutilus <command>"
+    assert_includes out.string, "new <app-name>"
   end
 
   def test_unknown_command_returns_error
@@ -30,10 +31,11 @@ class CLITest < Minitest::Test
     assert_includes err.string, "Unknown command: nope"
   end
 
-  def test_standalone_worker_project_detection_and_arg_forwarding
+  def test_standalone_worker_project_prepares_runtime_and_forwards_args
     Dir.mktmpdir do |dir|
       File.write(File.join(dir, "package.json"), JSON.generate({ name: "my-app", scripts: {} }))
       File.write(File.join(dir, "cloudflare.config.ts"), "export default {};")
+      File.write(File.join(dir, "app.rb"), "Rutilus::App.new")
       FileUtils.mkdir_p(File.join(dir, "node_modules"))
 
       calls = []
@@ -45,17 +47,18 @@ class CLITest < Minitest::Test
       cli = Rutilus::CLI.new(cwd: dir, stdout: StringIO.new, stderr: StringIO.new, runner: runner)
       assert_equal 0, cli.run(["dev", "--port", "8789"])
       assert_equal [[dir, ["npx", "cf", "dev", "--port", "8789"]]], calls
+
+      assert File.file?(File.join(dir, ".rutilus", "worker.ts"))
+      assert File.file?(File.join(dir, ".rutilus", "core-sources.ts"))
+      assert File.file?(File.join(dir, ".rutilus", "entry.ts"))
     end
   end
 
-  def test_nested_runtime_dir_runs_sync_core_before_cf
+  def test_nested_runtime_dir_prepares_runtime_before_cf
     Dir.mktmpdir do |dir|
       nested = File.join(dir, "runtime", "cloudflare")
       FileUtils.mkdir_p(File.join(nested, "node_modules"))
-      File.write(
-        File.join(nested, "package.json"),
-        JSON.generate({ name: "@rutilus/cloudflare", scripts: { "sync-core" => "node scripts/sync-core.mjs" } })
-      )
+      File.write(File.join(nested, "package.json"), JSON.generate({ name: "example" }))
       File.write(File.join(nested, "cloudflare.config.ts"), "export default {};")
 
       calls = []
@@ -66,13 +69,9 @@ class CLITest < Minitest::Test
 
       cli = Rutilus::CLI.new(cwd: dir, stdout: StringIO.new, stderr: StringIO.new, runner: runner)
       assert_equal 0, cli.run(["build"])
-      assert_equal(
-        [
-          [nested, ["npm", "run", "sync-core"]],
-          [nested, ["npx", "cf", "build"]]
-        ],
-        calls
-      )
+      assert_equal [[nested, ["npx", "cf", "build"]]], calls
+      assert File.file?(File.join(nested, ".rutilus", "core-sources.ts"))
+      refute File.file?(File.join(nested, ".rutilus", "entry.ts"))
     end
   end
 
@@ -109,5 +108,19 @@ class CLITest < Minitest::Test
     cli.define_singleton_method(:system) { |*_args| raise Interrupt }
 
     assert_equal 130, cli.send(:run_command, Dir.pwd, ["true"])
+  end
+
+  def test_new_command_scaffolds_application
+    Dir.mktmpdir do |dir|
+      out = StringIO.new
+      err = StringIO.new
+      cli = Rutilus::CLI.new(cwd: dir, stdout: out, stderr: err)
+
+      assert_equal 0, cli.run(["new", "my-demo"])
+      assert_empty err.string
+      assert_includes out.string, "Created Rutilus app"
+      assert File.file?(File.join(dir, "my-demo", "app.rb"))
+      assert File.file?(File.join(dir, "my-demo", ".rutilus", "entry.ts"))
+    end
   end
 end
