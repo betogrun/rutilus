@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running native CRuby tests, strict warning-free gem load verification, TypeScript typechecking, Worker builds, and a live local `workerd` smoke test (`scripts/workerd-smoke.mjs`).
+
 ## [0.3.0] - 2027-01-01
 
 ### Added

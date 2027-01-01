@@ -1,0 +1,58 @@
+# Continuous integration for native CRuby tests and the Cloudflare Worker runtime.
+name: CI
+
+# Quoted so YAML 1.1 parsers do not treat the trigger key as boolean true.
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ruby-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+      - name: Run native CRuby tests
+        run: bundle exec rutilus test
+      - name: Ensure the gem loads without warnings
+        run: |
+          warnings="$(bundle exec ruby -w -Ilib -rrutilus -e 'puts Rutilus::VERSION' 2>&1 >/dev/null)"
+          if [ -n "$warnings" ]; then
+            echo "$warnings" >&2
+            exit 1
+          fi
+
+  worker-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "runtime/cloudflare/package-lock.json"
+      - name: Install Worker runtime dependencies
+        run: npm ci
+        working-directory: runtime/cloudflare
+      - name: Typecheck the Worker host
+        run: bundle exec rutilus typecheck
+      - name: Build the Worker bundle
+        run: bundle exec rutilus build
+      - name: Smoke-test local workerd
+        run: node scripts/workerd-smoke.mjs
