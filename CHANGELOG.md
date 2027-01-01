@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added the official pure Ruby Flame SVG mark (`docs/assets/rutilus-mark.svg`) and project tagline to `README.md`.
 - Added repeated query parameter access (`Request#queries`), lenient `application/x-www-form-urlencoded` body parsing (`Request#form`, `form_param`, `form_values`), and RFC 6265 cookie parsing (`Request#cookies`, `cookie`).
 - Added path- and method-scoped middleware (`app.use("/admin/*", method: :post)`), including relative path matching inside mounted sub-apps (`App#route`).
 - Added automatic `405 Method Not Allowed` responses with `Allow` headers (`Router#allowed_methods`, `App#method_not_allowed`) and early response termination via `Context#halt`.
