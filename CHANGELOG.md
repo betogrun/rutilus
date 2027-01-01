@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
 ### Added
 - `exe/rutilus` CLI (`Rutilus::CLI`) exposing `bundle exec rutilus dev`, `build`, `deploy`, `test`, `typecheck`, `version`, and `help` with automatic Worker project directory detection.
 - Safe-by-default ERB template rendering (`Rutilus::Template` and `Context#erb`) with automatic HTML escaping for `<%= ... %>`, explicit `raw(...)` helper, layout support, and directory/hash view loading (`App.new(views: ...)`).
@@ -44,5 +46,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In-memory `Rutilus::TestRunner` for fast native CRuby unit testing.
 - Minimal Cloudflare Workers TypeScript host (`runtime/cloudflare/`) powered by `@ruby/3.4-wasm-wasi`.
 
-[Unreleased]: https://github.com/betogrun/rutilus/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/betogrun/rutilus/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/betogrun/rutilus/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/betogrun/rutilus/releases/tag/v0.1.0

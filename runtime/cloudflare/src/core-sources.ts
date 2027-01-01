@@ -9,7 +9,7 @@ export interface CoreRubySource {
 export const CORE_RUBY_SOURCES: readonly CoreRubySource[] = [
   {
     "filename": "rutilus/version.rb",
-    "source": "# frozen_string_literal: true\n\nmodule Rutilus\n  VERSION = \"0.1.0\"\nend\n"
+    "source": "# frozen_string_literal: true\n\nmodule Rutilus\n  VERSION = \"0.2.0\"\nend\n"
   },
   {
     "filename": "rutilus/security.rb",
