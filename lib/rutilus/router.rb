@@ -10,14 +10,20 @@ module Rutilus
     # Order in which allowed methods are reported.
     METHOD_ORDER = %w[GET HEAD POST PUT PATCH DELETE OPTIONS].freeze
 
+    # Marker subclass for route captures already percent-decoded once by the
+    # router, so helpers such as `Security.safe_path` do not double-decode them.
+    class DecodedParam < String; end
+
     # Path filter with route pattern syntax, used to scope middleware. It matches
     # the decoded path so that an encoded spelling such as "/%61dmin" cannot slip
     # past a filter while a `:param` or `*wildcard` route still decodes it to
-    # "admin". Repeated slashes are collapsed for the same reason.
+    # "admin". Syntax markers (`:param`, `*wildcard`) are parsed from the raw
+    # pattern before decoding static literal segments so encoded characters such
+    # as "/%2A" or "/%3A" stay literal.
     class Scope
       def initialize(pattern)
-        canonical = canonicalize(Router.normalize_path(pattern), keep_separators: true)
-        @regex, = Router.compile_pattern(canonical)
+        normalized = Router.normalize_path(pattern).squeeze("/")
+        @regex = compile_scope(normalized)
       end
 
       # "%2F" is tried both as data within a segment (how `:param` sees it) and
@@ -30,6 +36,33 @@ module Rutilus
       end
 
       private
+
+      def compile_scope(pattern)
+        return %r{\A/\z} if pattern == "/"
+
+        segments = pattern.split("/", -1).drop(1)
+        parts = []
+
+        segments.each_with_index do |seg, idx|
+          if seg.start_with?("*")
+            unless idx == segments.length - 1
+              raise ArgumentError, "Wildcard segment '#{seg}' must be the last segment in '#{pattern}'"
+            end
+
+            parts << "(?:/(.*))?"
+          elsif seg.start_with?(":")
+            name = seg[1..]
+            raise ArgumentError, "Empty parameter name in '#{pattern}'" if name.empty?
+
+            parts << "/([^/]+)"
+          else
+            literal = canonicalize(seg, keep_separators: true)
+            parts << "/#{Regexp.escape(literal)}"
+          end
+        end
+
+        Regexp.new("\\A#{parts.join}\\z", Regexp::MULTILINE)
+      end
 
       def canonicalize(path, keep_separators:)
         decoded = path.b.gsub(/%(\h\h)?/) do
@@ -46,7 +79,8 @@ module Rutilus
     # Decode "%XX" sequences in a path component. Unlike form decoding, "+" stays
     # "+". Stray "%" characters are kept and invalid UTF-8 is replaced.
     def self.decode_path_component(value)
-      value.b.gsub(/%\h\h/) { |escape| escape[1, 2].hex.chr }.force_encoding(Encoding::UTF_8).scrub
+      decoded = value.b.gsub(/%\h\h/) { |escape| escape[1, 2].hex.chr }.force_encoding(Encoding::UTF_8).scrub
+      DecodedParam.new(decoded).freeze
     end
 
     def self.normalize_path(path)

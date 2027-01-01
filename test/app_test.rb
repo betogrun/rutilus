@@ -604,6 +604,30 @@ class AppTest < Minitest::Test
     assert_equal 0, app.active_fibers_count
   end
 
+  def test_mounted_scoped_middleware_normalizes_relative_request_paths
+    sub = Rutilus::App.new
+    sub.use("/private/*") { |c, _nxt| c.text("denied", status: 403) }
+    sub.get("/private/test") { |c| c.text("secret") }
+
+    app = Rutilus::App.new
+    app.route("/api", sub)
+
+    step = app.start({ method: "GET", path: "api/private/test" })
+    assert_equal 403, step[:status]
+    assert_equal "denied", step[:body]
+  end
+
+  def test_halted_custom_method_not_allowed_preserves_allow_header
+    app = Rutilus::App.new
+    app.post("/items") { |c| c.text("created", status: 201) }
+    app.method_not_allowed { |c, _allowed| c.halt("custom", status: 405) }
+
+    res = Rutilus::TestRunner.new(app).get("/items")
+    assert_equal 405, res[:status]
+    assert_equal "custom", res[:body]
+    assert_equal "POST", res[:headers]["allow"]
+  end
+
   def test_routes_include_mounted_sub_apps
     sub = Rutilus::App.new
     sub.get("/") { "index" }

@@ -240,7 +240,7 @@ module Rutilus
       args = [ctx, allowed]
       args = args.first(handler.arity) if handler.lambda? && handler.arity >= 0
 
-      response = normalize_response(handler.call(*args))
+      response = normalize_response(catch(:rutilus_halt) { handler.call(*args) })
       return response unless response.status == 405 && !response.header("allow")
 
       response.with_header("allow", allowed.join(", "))
@@ -250,7 +250,8 @@ module Rutilus
       return handler.call(ctx) unless handler.is_a?(MountedHandler)
 
       sub_ctx = ctx.with_views(handler.app.views)
-      sub_path = "/#{path.split("/", -1).drop(handler.depth + 1).join("/")}"
+      normalized_path = Router.normalize_path(path)
+      sub_path = "/#{normalized_path.split("/", -1).drop(handler.depth + 1).join("/")}"
       handler.app.execute(sub_ctx, handler.handler, fallback: recovery, path: sub_path)
     end
 

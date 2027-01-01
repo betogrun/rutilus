@@ -96,7 +96,9 @@ class RouterTest < Minitest::Test
     assert_equal "../secret", path.call("/files/%2e%2e/secret")
     assert_equal "a/b", path.call("/files/a%2Fb")
     assert_nil Rutilus::Security.safe_path("public", path.call("/files/%2e%2e/secret"))
-    assert_nil Rutilus::Security.safe_path("public", path.call("/files/%252e%252e/secret"))
+    assert_equal "public/50%.txt", Rutilus::Security.safe_path("public", path.call("/files/50%25.txt"))
+    assert_equal "public/name%41", Rutilus::Security.safe_path("public", path.call("/files/name%2541"))
+    assert_equal "public/%2e%2e/secret", Rutilus::Security.safe_path("public", path.call("/files/%252e%252e/secret"))
   end
 
   def test_allowed_methods_are_unique_and_ordered
@@ -125,5 +127,17 @@ class RouterTest < Minitest::Test
     assert user.match?("/users/42")
     assert user.match?("/users/a%2Fb")
     refute user.match?("/users/42/posts")
+
+    # Encoded syntax characters in a scope stay literal instead of becoming
+    # wildcard or parameter markers.
+    star_scope = Rutilus::Router::Scope.new("/%2A")
+    assert star_scope.match?("/%2A")
+    assert star_scope.match?("/*")
+    refute star_scope.match?("/outside")
+
+    colon_scope = Rutilus::Router::Scope.new("/%3A")
+    assert colon_scope.match?("/%3A")
+    assert colon_scope.match?("/:")
+    refute colon_scope.match?("/anything")
   end
 end
