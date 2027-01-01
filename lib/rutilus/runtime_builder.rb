@@ -2,6 +2,7 @@
 
 require "fileutils"
 require "json"
+require_relative "error"
 
 module Rutilus
   # Synthesizes the gitignored `.rutilus/` directory inside a Rutilus application
@@ -10,6 +11,7 @@ module Rutilus
   module RuntimeBuilder
     CORE_FILES = %w[
       version.rb
+      error.rb
       security.rb
       template.rb
       effect.rb

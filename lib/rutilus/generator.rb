@@ -3,6 +3,7 @@
 require "fileutils"
 require "json"
 require_relative "version"
+require_relative "error"
 require_relative "runtime_builder"
 
 module Rutilus
@@ -56,9 +57,11 @@ module Rutilus
       @stdout.puts("  create  #{rel_path}")
     end
 
-    def gem_requirement
-      parts = Rutilus::VERSION.split(".")
-      "~> #{parts[0]}.#{parts[1]}"
+    # Before 1.0 a minor release may break compatibility, so allow patch
+    # updates only.
+    def gem_requirement(version = Rutilus::VERSION)
+      major, minor = version.split(".")
+      major == "0" ? "~> #{major}.#{minor}.0" : "~> #{major}.#{minor}"
     end
 
     def gitignore_content
@@ -210,7 +213,7 @@ module Rutilus
           })
         end
 
-        APP
+        APP.itself
       RUBY
     end
 

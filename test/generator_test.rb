@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "json"
+require "open3"
+require "rbconfig"
 require "stringio"
 require "tmpdir"
 require_relative "test_helper"
@@ -63,6 +65,30 @@ class GeneratorTest < Minitest::Test
       assert_equal "my-site", parsed["app"]
       assert_equal "Rutilus", parsed["framework"]
     end
+  end
+
+  def test_generated_app_tests_run_without_warnings
+    Dir.mktmpdir do |dir|
+      app_dir = File.join(dir, "quiet-app")
+      Rutilus::Generator.new(app_dir, stdout: StringIO.new).create
+
+      lib = File.expand_path("../lib", __dir__)
+      out, err, status = Open3.capture3(RbConfig.ruby, "-w", "-I", lib, File.join(app_dir, "test", "app_test.rb"))
+
+      assert status.success?, out + err
+      refute_includes err, "useless use of a constant"
+    end
+  end
+
+  def test_gem_requirement_allows_only_patch_updates_before_1_0
+    generator = Rutilus::Generator.new("app", stdout: StringIO.new)
+
+    assert_equal "~> 0.2.0", generator.send(:gem_requirement, "0.2.3")
+    assert_equal "~> 1.4", generator.send(:gem_requirement, "1.4.2")
+  end
+
+  def test_runtime_bundles_error_right_after_version
+    assert_equal %w[version.rb error.rb], Rutilus::RuntimeBuilder::CORE_FILES.first(2)
   end
 
   def test_refuses_to_overwrite_non_empty_directory

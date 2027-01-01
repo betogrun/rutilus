@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "open3"
+require "rbconfig"
 require "stringio"
 require "tmpdir"
 require_relative "test_helper"
@@ -122,5 +124,100 @@ class CLITest < Minitest::Test
       assert File.file?(File.join(dir, "my-demo", "app.rb"))
       assert File.file?(File.join(dir, "my-demo", ".rutilus", "entry.ts"))
     end
+  end
+
+  def test_executable_reports_non_empty_target_without_name_error
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "existing.txt"), "keep")
+      root = File.expand_path("..", __dir__)
+
+      _out, err, status = Open3.capture3(RbConfig.ruby, "-Ilib", "exe/rutilus", "new", dir, chdir: root)
+
+      assert_equal 1, status.exitstatus
+      assert_includes err, "already exists and is not empty"
+      refute_includes err, "NameError"
+    end
+  end
+
+  def test_new_prints_aligned_next_steps
+    Dir.mktmpdir do |dir|
+      out = StringIO.new
+      cli = Rutilus::CLI.new(cwd: dir, stdout: out, stderr: StringIO.new)
+
+      assert_equal 0, cli.run(["new", "my-demo"])
+      assert_includes out.string, <<~STEPS
+        Next steps:
+          cd my-demo
+          bundle install
+          npm install
+      STEPS
+
+      out.reopen(+"")
+      Dir.mkdir(File.join(dir, "here"))
+      cli = Rutilus::CLI.new(cwd: File.join(dir, "here"), stdout: out, stderr: StringIO.new)
+
+      assert_equal 0, cli.run(["new", "."])
+      assert_includes out.string, "Next steps:\n  bundle install\n"
+    end
+  end
+
+  def test_new_handles_help_and_rejects_bad_options
+    Dir.mktmpdir do |dir|
+      out = StringIO.new
+      err = StringIO.new
+      cli = Rutilus::CLI.new(cwd: dir, stdout: out, stderr: err)
+
+      assert_equal 0, cli.run(["new", "--help"])
+      assert_equal 0, cli.run(["new", "-h"])
+      assert_includes out.string, "rutilus <command>"
+
+      assert_equal 1, cli.run(["new", "--bad"])
+      assert_equal 1, cli.run(["new", "app", "-x"])
+      assert_equal 1, cli.run(["new", "app", "--rutilus-path"])
+      assert_includes err.string, "Unknown option for 'new': --bad"
+      assert_includes err.string, "Missing value for --rutilus-path"
+      assert_empty Dir.children(dir)
+    end
+  end
+
+  def test_new_expands_relative_rutilus_path_from_cwd
+    Dir.mktmpdir do |dir|
+      cli = Rutilus::CLI.new(cwd: dir, stdout: StringIO.new, stderr: StringIO.new)
+
+      assert_equal 0, cli.run(["new", "nested/app", "--rutilus-path", "vendor/rutilus"])
+
+      gemfile = File.read(File.join(dir, "nested", "app", "Gemfile"))
+      assert_includes gemfile, %(path: "#{File.join(dir, "vendor", "rutilus")}")
+    end
+  end
+
+  def test_missing_worker_dir_override_fails_instead_of_falling_back
+    previous = ENV["RUTILUS_WORKER_DIR"]
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "package.json"), "{}")
+      File.write(File.join(dir, "cloudflare.config.ts"), "export default {};")
+      ENV["RUTILUS_WORKER_DIR"] = "missing"
+
+      calls = []
+      err = StringIO.new
+      runner = ->(*call) { calls << call }
+      cli = Rutilus::CLI.new(cwd: dir, stdout: StringIO.new, stderr: err, runner: runner)
+
+      assert_equal 1, cli.run(["deploy"])
+      assert_equal 1, cli.run(["typecheck"])
+      assert_includes err.string, "RUTILUS_WORKER_DIR does not exist"
+      assert_includes err.string, File.join(dir, "missing")
+      assert_empty calls
+    end
+  ensure
+    ENV["RUTILUS_WORKER_DIR"] = previous
+  end
+
+  def test_run_command_maps_signal_termination_to_shell_exit_code
+    cli = Rutilus::CLI.new(stdout: StringIO.new, stderr: StringIO.new)
+
+    code = cli.send(:run_command, Dir.pwd, [RbConfig.ruby, "-e", "Process.kill(:TERM, Process.pid)"])
+
+    assert_equal 128 + Signal.list.fetch("TERM"), code
   end
 end
