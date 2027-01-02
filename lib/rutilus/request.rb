@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "json"
-require "uri"
 
 module Rutilus
   # Immutable HTTP request representation passed into route handlers.
@@ -63,7 +62,8 @@ module Rutilus
     # Decode a query component like browsers do, keeping stray "%" characters as
     # literals and replacing invalid UTF-8 sequences.
     def self.decode_query_component(value)
-      URI.decode_www_form_component(value.scrub.gsub(/%(?!\h\h)/, "%25")).scrub
+      decoded = value.scrub.b.gsub(/\+|%\h\h/) { |token| token == "+" ? " " : token[1, 2].hex.chr }
+      decoded.force_encoding(Encoding::UTF_8).scrub
     end
 
     private_class_method :split_target, :parse_query, :decode_query_component

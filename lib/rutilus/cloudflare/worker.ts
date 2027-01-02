@@ -39,7 +39,11 @@ export interface CreateWorkerOptions {
   maxBodyBytes?: number;
   /** Default maximum effects per request (overridable via `env.RUTILUS_MAX_EFFECTS`). */
   maxEffects?: number;
-  /** RUBYOPT value passed to the Ruby WASM VM. */
+  /**
+   * RUBYOPT value passed to the Ruby WASM VM. The default skips RubyGems and
+   * diagnostic extensions to reduce cold boot CPU time, so gems that ship with
+   * Ruby but are not default gems cannot be required.
+   */
   rubyOpt?: string;
   /** Optional custom compiled WebAssembly.Module (defaults to `@ruby/3.4-wasm-wasi/dist/ruby+stdlib.wasm`). */
   wasmModule?: WebAssembly.Module;
@@ -367,7 +371,7 @@ export function createWorker(options: CreateWorkerOptions): {
     views = {},
     maxBodyBytes: defaultMaxBodyBytes = DEFAULT_MAX_BODY_BYTES,
     maxEffects: defaultMaxEffects = DEFAULT_MAX_EFFECTS,
-    rubyOpt = "--disable-did_you_mean",
+    rubyOpt = "--disable=gems,did_you_mean,error_highlight,syntax_suggest",
     wasmModule = defaultRubyWasmModule,
   } = options;
 

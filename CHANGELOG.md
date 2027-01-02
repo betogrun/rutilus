@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `Rutilus::Response` now rejects every control character except horizontal tab in header values, not only CR, LF, and NUL.
 - Percent-decoded `:param` and `*wildcard` route captures per RFC 3986 (preserving `+`) using `Rutilus::Router::DecodedParam` so `Rutilus::Security.safe_path` does not double-decode route captures.
+- The Cloudflare Worker now defaults to `RUBYOPT=--disable=gems,did_you_mean,error_highlight,syntax_suggest`, reducing cold boot CPU time. Bundled gems (gems that ship with Ruby but are not default gems, such as `base64` and `csv`) can no longer be required inside the Worker unless `createWorker` is given a different `rubyOpt`.
+- `Rutilus::Request` and `Rutilus::Security` decode percent-encoding in pure Ruby instead of requiring `uri`, further reducing cold boot CPU time. Worker apps that use `URI` must now `require "uri"` themselves.
+- `Rutilus::Template` compiles each template source once into a method and keeps up to 256 of them (least recently used are evicted), making repeated ERB rendering much faster. `Rutilus::Template.clear_cache!` empties the cache. Templates can no longer assign constants or define classes or modules.
 
 ## [0.3.0] - 2027-01-01
 
