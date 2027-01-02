@@ -16,7 +16,8 @@ module Rutilus
   #
   # Rendering is read-only: every effect is audited before it runs, and any write
   # aborts the build. Every page is rendered and every target checked before the
-  # first file is written, so a failed run leaves the output directory as it was.
+  # first file is written. All files are staged before any target changes, and a
+  # failure while publishing restores the previous output and manifest.
   #
   # A manifest records the files this class wrote. A later run updates them and
   # removes those no longer declared. Files it does not own, including owned
@@ -51,7 +52,16 @@ module Rutilus
 
       # Comments and quoted text, which must not be read as SQL keywords.
       SQL_NOISE = %r{--[^\n]*|/\*.*?(?:\*/|\z)|'(?:[^']|'')*'?|"(?:[^"]|"")*"?|`[^`]*`?|\[[^\]]*\]?}m
-      READ_PRAGMAS = %w[table_info table_xinfo index_list index_info index_xinfo foreign_key_list].freeze
+      # PRAGMAs that only read when given an argument naming what to describe.
+      ARGUMENT_PRAGMAS = %w[table_info table_list table_xinfo index_list index_info index_xinfo
+                            foreign_key_list].freeze
+      # PRAGMAs that only read without an argument. Others, such as `optimize` or
+      # `incremental_vacuum`, change the database even when bare.
+      BARE_PRAGMAS = (ARGUMENT_PRAGMAS + %w[database_list compile_options collation_list function_list
+                                            pragma_list encoding page_size page_count schema_version
+                                            user_version application_id foreign_keys journal_mode
+                                            query_only]).freeze
+      PRAGMA_STATEMENT = /\APRAGMA\s+(?:\w+\s*\.\s*)?(?<name>\w+)\s*(?<argument>\(.*\))?\s*\z/im
 
       # The first PrerenderError raised, kept because callers may rescue it.
       attr_reader :violation
@@ -61,7 +71,7 @@ module Rutilus
 
       def initialize(effects, handlers: {}, allow_network: false)
         @effects = effects
-        @handlers = handlers.transform_keys(&:to_s)
+        @handlers = callable_handlers(handlers)
         @allow_network = allow_network
         track("prerender block")
       end
@@ -77,7 +87,7 @@ module Rutilus
       def call(effect, handlers: {})
         step = effect.is_a?(Hash) ? effect : effect.to_h
         step = JSON.parse(JSON.generate(step))
-        overrides = @handlers.merge(handlers.transform_keys(&:to_s))
+        overrides = @handlers.merge(callable_handlers(handlers))
         leaves = []
         audit(step["op"].to_s, step["payload"], overrides, leaves)
         @ops.concat(leaves)
@@ -94,6 +104,14 @@ module Rutilus
       end
 
       private
+
+      # A nil or false handler is no override: passed on, it would make the
+      # executor fall back to its real effect, such as a network `fetch`.
+      def callable_handlers(handlers)
+        handlers.to_h.transform_keys(&:to_s).select { |_op, handler| handler }.each do |op, handler|
+          raise ArgumentError, "The '#{op}' handler must respond to call" unless handler.respond_to?(:call)
+        end
+      end
 
       def audit(op, payload, handlers, leaves)
         reject(op, "the effect has no payload") unless payload.is_a?(Hash)
@@ -149,11 +167,16 @@ module Rutilus
         case verb
         when "SELECT", "VALUES" then true
         when "WITH" then !statement.match?(/\b(?:INSERT|UPDATE|DELETE)\b|\bREPLACE\b(?!\s*\()/i)
-        when "PRAGMA"
-          name = statement[/\APRAGMA\s+(?:\w+\s*\.\s*)?(\w+)/i, 1].to_s.downcase
-          !statement.include?("=") && (!statement.include?("(") || READ_PRAGMAS.include?(name))
+        when "PRAGMA" then read_pragma?(statement)
         else false
         end
+      end
+
+      def read_pragma?(statement)
+        match = PRAGMA_STATEMENT.match(statement)
+        return false if !match || statement.include?("=")
+
+        (match[:argument] ? ARGUMENT_PRAGMAS : BARE_PRAGMAS).include?(match[:name].downcase)
       end
 
       def reject(op, reason)
@@ -163,17 +186,118 @@ module Rutilus
       end
     end
 
+    # The filesystem changes of one publication, journaled so that they can be
+    # undone. Until `commit`, every replaced or removed file keeps a backup
+    # beside it.
+    class Publication
+      def initialize
+        @directories = []
+        @temporaries = []
+        @journal = []
+        @committed = false
+      end
+
+      def mkdir(directory)
+        current = directory
+        until File.exist?(current)
+          @directories << current
+          current = File.dirname(current)
+        end
+        FileUtils.mkdir_p(directory)
+      end
+
+      # Write `content` beside `target`, without touching `target` itself.
+      def stage(target, content)
+        mkdir(File.dirname(target))
+        temporary = sibling(target, "tmp")
+        @temporaries << temporary
+        File.open(temporary, "wbx", 0o644) { |io| io.write(content) }
+        temporary
+      end
+
+      def replace(temporary, target)
+        backup = (back_up(target) if File.exist?(target))
+        @journal << [target, backup]
+        File.rename(temporary, target)
+      end
+
+      def remove(target)
+        backup = sibling(target, "bak")
+        File.rename(target, backup)
+        @journal << [target, backup]
+      end
+
+      # Keep the changes. A backup that cannot be deleted is only a leftover.
+      def commit
+        @committed = true
+        @journal.each { |_target, backup| discard(backup) if backup }
+      end
+
+      # Delete staged files and, unless committed, undo every change. Returns the
+      # targets that could not be restored; their backups are left in place.
+      def close
+        unrestored = @committed ? [] : @journal.reverse.filter_map { |target, backup| restore(target, backup) }
+        @temporaries.each { |temporary| discard(temporary) }
+        @directories.sort_by { |directory| -directory.length }.each { |directory| discard_directory(directory) } unless @committed
+        unrestored
+      end
+
+      private
+
+      def sibling(target, extension)
+        File.join(File.dirname(target), ".prerender-#{SecureRandom.hex(8)}.#{extension}")
+      end
+
+      def back_up(target)
+        backup = sibling(target, "bak")
+        @temporaries << backup
+        begin
+          File.link(target, backup)
+        rescue SystemCallError, NotImplementedError
+          FileUtils.cp(target, backup, preserve: true)
+        end
+        @temporaries.delete(backup)
+      end
+
+      def restore(target, backup)
+        if backup
+          File.rename(backup, target)
+          # Renaming a hard link onto its own file does nothing.
+          discard(backup)
+        elsif File.exist?(target)
+          File.delete(target)
+        end
+        nil
+      rescue SystemCallError
+        target
+      end
+
+      def discard(file)
+        File.delete(file)
+      rescue SystemCallError
+        nil
+      end
+
+      def discard_directory(directory)
+        Dir.rmdir(directory)
+      rescue SystemCallError
+        nil
+      end
+    end
+    private_constant :Publication
+
     # effects:       executor for reads; defaults to LocalEffects over the
     #                project's `.rutilus/local-storage`
     # handlers:      { op => callable(payload) } overrides (writes stay forbidden)
-    # manifest_path: defaults to `.rutilus/prerender-manifest.json` next to
-    #                `output_dir`
+    # root:          project directory holding `.rutilus/`; defaults to the
+    #                parent of `output_dir`
+    # manifest_path: defaults to `.rutilus/prerender-manifest.json` in `root`
     # allow_network: let GET/HEAD `fetch` effects reach the executor
-    def initialize(app, effects: nil, handlers: {}, output_dir: "public", manifest_path: nil,
+    def initialize(app, effects: nil, handlers: {}, output_dir: "public", root: nil, manifest_path: nil,
                    allow_network: false, overwrite: false, max_effects: RackAdapter::DEFAULT_MAX_EFFECTS)
       @app = app
       @output_dir = File.expand_path(output_dir)
-      project = File.dirname(@output_dir)
+      project = root ? File.expand_path(root) : File.dirname(@output_dir)
       @manifest_path = File.expand_path(manifest_path || File.join(project, MANIFEST_PATH))
       effects ||= LocalEffects.new(storage_dir: File.join(project, LocalEffects::DEFAULT_STORAGE_DIR))
       @auditor = ReadOnlyEffects.new(effects, handlers: handlers, allow_network: allow_network)
@@ -246,25 +370,27 @@ module Rutilus
     end
 
     # Two paths writing one file, or one needing a directory where another
-    # writes a file.
+    # writes a file. Case is ignored on every platform, as some filesystems
+    # would treat "About" and "about" as one file.
     def check_conflicts(pages)
       taken = {}
       pages.each do |page|
-        other = taken[page.file]
+        other = taken[page.file.downcase]
         if other
-          raise PrerenderError.new("Prerender paths #{other.inspect} and #{page.route.inspect} both map to #{page.file}",
-                                   path: page.route)
+          raise PrerenderError.new("Prerender paths #{other.route.inspect} and #{page.route.inspect} both map to " \
+                                   "#{page.file} (file names are compared ignoring case)", path: page.route)
         end
-        taken[page.file] = page.route
+        taken[page.file.downcase] = page
       end
 
       pages.each do |page|
-        parts = page.file.split("/")
+        parts = page.file.downcase.split("/")
         clash = (1...parts.size).map { |size| parts.first(size).join("/") }.find { |prefix| taken.key?(prefix) }
         next unless clash
 
-        raise PrerenderError.new("Prerender path #{page.route.inspect} needs #{clash} to be a directory, " \
-                                 "but #{taken[clash].inspect} writes it as a file", path: page.route)
+        other = taken[clash]
+        raise PrerenderError.new("Prerender path #{page.route.inspect} needs #{other.file} to be a directory, " \
+                                 "but #{other.route.inspect} writes it as a file", path: page.route)
       end
     end
 
@@ -298,7 +424,23 @@ module Rutilus
     # --- Output ------------------------------------------------------------------
 
     def publish(rendered)
-      FileUtils.mkdir_p(@output_dir)
+      publication = Publication.new
+      begin
+        result = apply(publication, rendered)
+        publication.commit
+      ensure
+        unrestored = publication.close
+        unless unrestored.empty?
+          raise PrerenderError, "Prerender failed and could not restore #{unrestored.join(", ")}; " \
+                                "look for .prerender-*.bak files beside them"
+        end
+      end
+      result[1].each { |file| remove_empty_directories(file) }
+      result
+    end
+
+    def apply(publication, rendered)
+      publication.mkdir(@output_dir)
       @root = File.realpath(@output_dir)
       manifest = File.file?(@manifest_path) ? read_manifest : { "version" => MANIFEST_VERSION, "outputs" => {} }
       key = output_key
@@ -312,35 +454,35 @@ module Rutilus
 
       return [[], [], []] if rendered.empty? && owned.empty?
 
-      # Record old and new digests first, so an interrupted run still owns
-      # whatever it managed to write.
+      # The first manifest records old and new digests, so a killed run still
+      # owns whatever it managed to write.
       pending = owned.merge(digests) { |_file, old, new| old | [new] }
       pending = pending.transform_values { |value| Array(value) }
-      save_manifest(manifest, key, pending)
+      pending_manifest = stage_manifest(publication, manifest, key, pending)
+      final_manifest = stage_manifest(publication, manifest, key, digests.transform_values { |digest| [digest] })
+      staged = rendered.map do |item|
+        target = File.join(@root, item[:page].file)
+        [publication.stage(target, item[:content]), target]
+      end
 
-      files = rendered.map { |item| write_page(item) }
-      removable.each { |file| remove(file) }
-      save_manifest(manifest, key, digests.transform_values { |digest| [digest] })
+      publication.replace(pending_manifest, @manifest_path)
+      staged.each { |temporary, target| publication.replace(temporary, target) }
+      removed = removable.reject { |file| current_target?(file, digests.keys) }
+      removed.each { |file| publication.remove(File.join(@root, file)) }
+      publication.replace(final_manifest, @manifest_path)
 
-      [files, removable.sort, kept.sort]
+      [rendered.map { |item| summarize(item) }, removed.sort, kept.sort]
     end
 
-    def write_page(item)
-      file = item[:page].file
-      target = File.join(@root, file)
-      FileUtils.mkdir_p(File.dirname(target))
-      atomic_write(target, item[:content])
-
-      { route: item[:page].route, file: file, bytes: item[:content].bytesize,
+    def summarize(item)
+      { route: item[:page].route, file: item[:page].file, bytes: item[:content].bytesize,
         effects: item[:effects], ops: item[:ops] }
     end
 
-    def atomic_write(target, content)
-      temporary = File.join(File.dirname(target), ".prerender-#{SecureRandom.hex(8)}.tmp")
-      File.open(temporary, "wbx", 0o644) { |io| io.write(content) }
-      File.rename(temporary, target)
-    ensure
-      File.delete(temporary) if temporary && File.exist?(temporary)
+    # Whether a stale name reaches a file just written, as a change of case does
+    # on a case-insensitive filesystem. Removing it would delete the live page.
+    def current_target?(stale, current)
+      current.any? { |file| File.identical?(File.join(@root, stale), File.join(@root, file)) }
     end
 
     def check_target(item, owned)
@@ -397,13 +539,15 @@ module Rutilus
       Digest::SHA256.file(File.join(@root, file)).hexdigest
     end
 
-    def remove(file)
-      File.delete(File.join(@root, file))
+    # Best effort, once publication is committed.
+    def remove_empty_directories(file)
       directory = File.dirname(file)
       until directory == "." || !Dir.empty?(File.join(@root, directory))
         Dir.rmdir(File.join(@root, directory))
         directory = File.dirname(directory)
       end
+    rescue SystemCallError
+      nil
     end
 
     # --- Manifest ----------------------------------------------------------------
@@ -436,10 +580,9 @@ module Rutilus
                             "previously prerendered files before running again"
     end
 
-    def save_manifest(manifest, key, files)
+    def stage_manifest(publication, manifest, key, files)
       manifest["outputs"][key] = files.sort.to_h
-      FileUtils.mkdir_p(File.dirname(@manifest_path))
-      atomic_write(@manifest_path, "#{JSON.pretty_generate(manifest)}\n")
+      publication.stage(@manifest_path, "#{JSON.pretty_generate(manifest)}\n")
     end
   end
 end

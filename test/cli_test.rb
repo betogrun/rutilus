@@ -484,4 +484,47 @@ class CLITest < Minitest::Test
       refute Dir.exist?(File.join(dir, "public"))
     end
   end
+
+  def test_build_does_not_evaluate_apps_that_only_mention_prerender
+    Dir.mktmpdir do |dir|
+      worker_project(dir, <<~APP_RB)
+        raise 'only loadable on the Worker'
+        # prerender
+        app.get("/prerender") { |c| c.text("prerender \#{:prerender}") }
+        def prerender; end
+        prerender = { prerender: :prerender }
+      APP_RB
+
+      code, _out, err = run_cli(dir, "build", runner: ->(*) { 0 })
+
+      assert_equal 0, code, err
+    end
+  end
+
+  def test_build_detects_prerender_calls
+    ["app.prerender '/nope'", "app\n  .prerender '/nope'", "app.\n  prerender '/nope'",
+     "app&.prerender('/nope')", "app.instance_eval do\n  # pages\n  prerender '/nope'\nend",
+     "app.tap { prerender '/nope' }"].each do |call|
+      Dir.mktmpdir do |dir|
+        worker_project(dir, "app = Rutilus::App.new\n#{call}\napp.itself\n")
+
+        code, _out, err = run_cli(dir, "build", runner: ->(*) { 0 })
+
+        assert_equal 1, code, call
+        assert_includes err, "--no-prerender"
+      end
+    end
+  end
+
+  def test_out_does_not_move_the_project_state
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "app.rb"), PRERENDER_APP)
+
+      code, _out, err = run_cli(dir, "prerender", "--out", "dist/site")
+
+      assert_equal 0, code, err
+      assert File.file?(File.join(dir, ".rutilus", "prerender-manifest.json"))
+      refute Dir.exist?(File.join(dir, "dist", ".rutilus"))
+    end
+  end
 end

@@ -18,6 +18,12 @@ module Rutilus
 
     PRERENDER_USAGE = "Usage: rutilus prerender [app.rb] [-o|--out DIR] [--allow-network] [--overwrite]"
 
+    # Tokens after which a bare `prerender` starts a statement.
+    STATEMENT_BOUNDARIES = %i[on_nl on_ignored_nl on_semicolon on_comment on_embdoc_end on_heredoc_end
+                              on_lbrace on_tlambeg].freeze
+    BLANK_TOKENS = %i[on_sp on_nl on_ignored_nl on_comment on_embdoc_beg on_embdoc on_embdoc_end].freeze
+    private_constant :STATEMENT_BOUNDARIES, :BLANK_TOKENS
+
     def initialize(cwd: Dir.pwd, stdout: $stdout, stderr: $stderr, runner: nil, server_runner: nil)
       @cwd = File.expand_path(cwd)
       @stdout = stdout
@@ -266,19 +272,46 @@ module Rutilus
       1
     end
 
-    # Apps that never mention prerendering are not loaded, so that building them
+    # Apps that never call `prerender` are not loaded, so that building them
     # does not depend on being able to evaluate them on native CRuby.
     def prerender_for_build(dir, allow_network:)
       path = File.join(dir, "app.rb")
       return 0 unless File.file?(path)
 
-      manifest = File.join(dir, ".rutilus", "prerender-manifest.json")
+      manifest = File.join(@cwd, ".rutilus", "prerender-manifest.json")
       sources = [path, *RuntimeBuilder.discover_app_files(dir).map { |file| File.join(dir, file) }]
-      return 0 unless File.file?(manifest) || sources.any? { |file| File.binread(file).include?("prerender") }
+      return 0 unless File.file?(manifest) || sources.any? { |file| calls_prerender?(file) }
 
       status = prerender_app(path, base: dir, allow_network: allow_network, quiet_when_undeclared: true)
       @stderr.puts("Build aborted. Pass --no-prerender to build without prerendering.") unless status.zero?
       status
+    end
+
+    # Whether the source calls a method named `prerender`. Comments, strings,
+    # symbols and method definitions do not count. A file that does not parse is
+    # loaded if it mentions the word, so that its error is reported.
+    def calls_prerender?(file)
+      require "ripper"
+      source = File.read(file, encoding: "UTF-8")
+      lexer = Ripper::Lexer.new(source)
+      tokens = lexer.lex
+      return source.b.include?("prerender") if lexer.error?
+
+      tokens.each_with_index.any? do |(_, event, token), index|
+        event == :on_ident && token == "prerender" && call_position?(tokens, index)
+      end
+    end
+
+    def call_position?(tokens, index)
+      before = tokens.first(index)
+      previous = before.reverse_each.find { |_, event| !BLANK_TOKENS.include?(event) }
+      return true if previous && (previous[1] == :on_period || ["&.", "::"].include?(previous[2]))
+
+      previous = before.reverse_each.find { |_, event| event != :on_sp }
+      starts = !previous || STATEMENT_BOUNDARIES.include?(previous[1]) ||
+               ["do", "then", "else", "|"].include?(previous[2])
+      following = tokens.drop(index + 1).find { |_, event| event != :on_sp }
+      starts && following&.fetch(2) != "="
     end
 
     def prerender_app(path, base:, out: nil, allow_network: false, overwrite: false, quiet_when_undeclared: false)
@@ -290,8 +323,9 @@ module Rutilus
 
       root = File.dirname(path)
       output_dir = out || File.join(root, "public")
-      prerenderer = Prerenderer.new(app, output_dir: output_dir, allow_network: allow_network, overwrite: overwrite,
-                                         manifest_path: File.join(root, Prerenderer::MANIFEST_PATH))
+      # `.rutilus/` stays in the project, wherever the pages are written.
+      prerenderer = Prerenderer.new(app, output_dir: output_dir, root: @cwd, allow_network: allow_network,
+                                         overwrite: overwrite)
       unless app.prerender?
         @stdout.puts("No prerender routes declared.") unless quiet_when_undeclared
         # Still remove pages left over from when some were declared.

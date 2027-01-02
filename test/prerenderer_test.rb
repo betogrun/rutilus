@@ -2,6 +2,7 @@
 
 require_relative "test_helper"
 require "json"
+require "minitest/mock"
 require "tmpdir"
 require "fileutils"
 
@@ -353,5 +354,165 @@ class PrerendererTest < Minitest::Test
     File.write(manifest, JSON.generate(version: 1, outputs: { "../public" => { "../victim" => [digest] } }))
     prerender(page_app("/"))
     assert_equal "keep", File.read(victim)
+  end
+
+  def test_mutating_pragmas_are_rejected_before_reaching_the_executor
+    ["PRAGMA incremental_vacuum", "PRAGMA optimize", "PRAGMA wal_checkpoint", "PRAGMA shrink_memory",
+     "PRAGMA main.incremental_vacuum;", "EXPLAIN PRAGMA optimize", "PRAGMA \"optimize\"",
+     "SELECT 1; PRAGMA optimize", "PRAGMA incremental_vacuum(10)", "PRAGMA user_version(2)",
+     "PRAGMA optimize -- (table_info)"].each do |sql|
+      executed = []
+      spy = ->(step) { executed << step }
+      app = build_app do |a|
+        a.get("/") { |c| c.json(c.d1_all(:DB, sql)) }
+        a.prerender "/"
+      end
+
+      error = assert_raises(Rutilus::PrerenderError, sql) { prerender(app, effects: spy) }
+      assert_equal "d1_all", error.op
+      assert_empty executed, sql
+    end
+  end
+
+  def test_read_only_pragmas_are_accepted
+    statements = ["PRAGMA table_list", "pragma main.table_xinfo('t');", "PRAGMA journal_mode",
+                  "PRAGMA user_version -- current", "PRAGMA foreign_key_list(t)"]
+    app = build_app do |a|
+      a.get("/") do |c|
+        statements.each { |statement| c.d1_all(:DB, statement) }
+        c.text("ok")
+      end
+      a.prerender "/"
+    end
+
+    assert_equal statements.size, prerender(app, effects: effects(d1: { DB: { // => [] } })).files.first[:effects]
+  end
+
+  def test_nil_or_false_fetch_handlers_cannot_reach_the_network
+    app = build_app do |a|
+      a.get("/") { |c| c.text(c.fetch("https://example.test/")["body"]) }
+      a.prerender "/"
+    end
+
+    [nil, false].each do |handler|
+      executor = effects
+      reached = []
+      executor.define_singleton_method(:perform_fetch) { |payload| reached << payload }
+
+      error = assert_raises(Rutilus::PrerenderError) do
+        prerender(app, effects: executor, handlers: { fetch: handler })
+      end
+      assert_equal "fetch", error.op
+      assert_empty reached
+    end
+    assert_raises(ArgumentError) { prerender(app, handlers: { fetch: "nope" }) }
+  end
+
+  def test_root_holds_the_state_wherever_the_output_goes
+    project = File.join(@dir, "project")
+    output = File.join(project, "dist", "site")
+    app = build_app do |a|
+      a.get("/") do |c|
+        c.kv_get(:KV, "k")
+        c.r2_get(:B, "k")
+        c.text("ok")
+      end
+      a.prerender "/"
+    end
+    seeded = Rutilus::LocalEffects.new(storage_dir: File.join(project, Rutilus::LocalEffects::DEFAULT_STORAGE_DIR))
+    seeded.call(Rutilus::Effect.r2_put(binding: :B, key: "k", value: "stored"))
+    app.get("/stored") { |c| c.text(c.r2_get(:B, "k").to_s) }
+    app.prerender "/stored"
+
+    Rutilus::Prerenderer.new(app, output_dir: output, root: project).run
+
+    assert_equal "stored", File.read(File.join(output, "stored", "index.html"))
+    assert File.file?(File.join(project, ".rutilus", "prerender-manifest.json"))
+    refute Dir.exist?(File.join(project, "dist", ".rutilus"))
+  end
+
+  def test_paths_differing_only_in_case_are_rejected
+    [["/About", "/about"], ["/A.html", "/a.html/b"], ["/Docs.txt", "/docs.TXT"]].each do |paths|
+      assert_raises(Rutilus::PrerenderError, paths.inspect) { prerender(page_app(*paths)) }
+    end
+    refute Dir.exist?(@public)
+  end
+
+  def test_pruning_keeps_a_stale_name_that_reaches_a_current_page
+    prerender(page_app("/About"))
+    # Stands in for a case-insensitive filesystem, where both names are one file.
+    same_file = ->(a, b) { a.casecmp?(b) }
+
+    result = File.stub(:identical?, same_file) { prerender(page_app("/about")) }
+
+    assert_empty result.removed
+    assert_equal %w[About/index.html about/index.html], output_files
+  end
+
+  def snapshot
+    Dir.glob("**/*", File::FNM_DOTMATCH, base: @dir).sort.to_h do |name|
+      path = File.join(@dir, name)
+      [name, File.file?(path) ? File.binread(path) : :directory]
+    end
+  end
+
+  def test_a_failure_while_publishing_restores_output_and_manifest
+    versioned = lambda do |version, *paths|
+      build_app do |a|
+        a.get("/*rest") { |c| c.html("#{version} #{c.req.path}") }
+        a.prerender(*paths)
+      end
+    end
+    prerender(versioned.call("v1", "/a", "/b", "/stale"))
+    before = snapshot
+    update = versioned.call("v2", "/a", "/b", "/new/page")
+    manifest = "prerender-manifest.json"
+
+    # Each entry picks the rename that fails: a later page, or the final manifest.
+    {
+      "second page" => ->(target, _count) { target.end_with?("b/index.html") },
+      "final manifest" => ->(target, count) { target.end_with?(manifest) && count == 2 }
+    }.each do |label, fails|
+      rename = File.method(:rename)
+      counts = Hash.new(0)
+      failing = lambda do |from, to|
+        counts[to] += 1
+        raise Errno::EACCES, to if from.end_with?(".tmp") && fails.call(to, counts[to])
+
+        rename.call(from, to)
+      end
+
+      error = File.stub(:rename, failing) { assert_raises(Rutilus::PrerenderError, label) { prerender(update) } }
+      assert_includes error.message, "Permission denied"
+      assert_equal before, snapshot, label
+    end
+
+    # Removing a stale page fails after the other pages were replaced.
+    rename = File.method(:rename)
+    failing = lambda do |from, to|
+      raise Errno::EACCES, from if from.end_with?("stale/index.html")
+
+      rename.call(from, to)
+    end
+    File.stub(:rename, failing) { assert_raises(Rutilus::PrerenderError) { prerender(update) } }
+    assert_equal before, snapshot
+
+    prerender(update)
+    assert_equal %w[a/index.html b/index.html new/page/index.html], output_files
+  end
+
+  def test_a_staging_failure_changes_nothing
+    prerender(page_app("/a"))
+    before = snapshot
+    open_file = File.method(:open)
+    failing = lambda do |path, *args, &block|
+      raise Errno::EACCES, path if args.first == "wbx" && path.include?("/z/")
+
+      open_file.call(path, *args, &block)
+    end
+
+    File.stub(:open, failing) { assert_raises(Rutilus::PrerenderError) { prerender(page_app("/a", "/z")) } }
+
+    assert_equal before, snapshot
   end
 end
