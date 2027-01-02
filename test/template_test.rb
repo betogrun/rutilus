@@ -232,6 +232,40 @@ class TemplateTest < Minitest::Test
     assert_raises(LocalJumpError) { Rutilus::Template.render("a<% return %>b") }
   end
 
+  def test_explicit_return_of_any_value_raises
+    [
+      '<% return "early" %>',
+      '<% return "<b>raw</b>" %>',
+      "<% return %>",
+      "<% return [1, 2] %>",
+      '<% [1].each { return "early" } %>'
+    ].each do |template|
+      2.times { assert_raises(LocalJumpError, template) { Rutilus::Template.render(template) } }
+    end
+  end
+
+  def test_once_interpolated_regexps_do_not_leak_between_renders
+    [
+      '<%= /#{name}/o.source %>',
+      '<%= %r{#{name}}io.source %>',
+      '<% [1].each do %><%= /#{name}/o.source %><% end %>'
+    ].each do |template|
+      %w[first second].each do |name|
+        assert_equal name, Rutilus::Template.render(template, locals: { name: name }), template
+      end
+    end
+  end
+
+  def test_only_templates_with_once_only_state_skip_the_cache
+    Rutilus::Template.clear_cache!
+
+    Rutilus::Template.render('<%= /#{name}/o.source %>', locals: { name: "a" })
+    assert_equal 0, Rutilus::Template.cache_size
+
+    Rutilus::Template.render('<option></option><%= /#{name}/.source %>', locals: { name: "a" })
+    assert_equal 1, Rutilus::Template.cache_size
+  end
+
   def test_backtraces_report_the_template_line
     error = assert_raises(RuntimeError) { Rutilus::Template.render("one\n<% raise 'boom' %>") }
 

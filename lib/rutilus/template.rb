@@ -20,6 +20,9 @@ module Rutilus
     # caused by dynamically built inline templates.
     DEFAULT_MAX_CACHE_SIZE = 256
 
+    # Marks a template that ran to its end. An explicit `return` skips it.
+    RENDER_COMPLETED = Object.new.freeze
+
     # Compiled templates in least-recently-used order.
     @cache = {}
     @cache_mutex = Mutex.new
@@ -39,8 +42,14 @@ module Rutilus
       end
     end
 
-    # ERB subclass using SafeCompiler for auto-escaping by default.
+    # ERB subclass using SafeCompiler for auto-escaping by default. The compiled
+    # source evaluates to `[RENDER_COMPLETED, output]`.
     class SafeERB < ERB
+      def set_eoutvar(compiler, eoutvar = "_erbout")
+        super
+        compiler.post_cmd = ["[::Rutilus::Template::RENDER_COMPLETED, #{eoutvar}]"]
+      end
+
       def make_compiler(trim_mode)
         SafeCompiler.new(trim_mode)
       end
@@ -97,11 +106,13 @@ module Rutilus
       compiled = compiled_template(source.to_s)
       view = compiled.owner.new(locals: locals, context: context)
       # Bound explicitly so that no local can shadow the compiled method.
-      output = compiled.bind_call(view, &block)
-      # A `return` inside a template would otherwise yield a silent blank page.
-      raise LocalJumpError, "unexpected return" unless output.is_a?(String)
+      result = compiled.bind_call(view, &block)
+      # A `return` inside a template would bypass escaping or yield a silent
+      # blank page, whatever the returned value is.
+      completed = result.is_a?(Array) && result.length == 2 && RENDER_COMPLETED.equal?(result[0])
+      raise LocalJumpError, "unexpected return" unless completed
 
-      output
+      result[1]
     end
 
     # Drop every compiled template.
@@ -125,6 +136,10 @@ module Rutilus
       @cache_mutex.synchronize do
         # Reinserting on every hit keeps the Hash ordered by recency.
         compiled = @cache.delete(key) || compile(source)
+        # Ruby keeps the first value of `/#{...}/o` for as long as the method
+        # lives, so such a method must not be reused by a later render.
+        next compiled if once_only?(RubyVM::InstructionSequence.of(compiled).to_a)
+
         @cache[key] = compiled
         @cache.shift while @cache.size > DEFAULT_MAX_CACHE_SIZE
         compiled
@@ -143,7 +158,17 @@ module Rutilus
       scope.class_eval(code, "(erb)", -1)
       scope.instance_method(:__rutilus_render__)
     end
-    private_class_method :compiled_template, :compile
+    # Whether compiled instructions, including those of nested blocks, contain
+    # `once`. Reading the instructions avoids false matches in template text and
+    # needs no parser library.
+    def once_only?(node)
+      case node
+      when Array then node[0] == :once || node.any? { |child| once_only?(child) }
+      when Hash then node.each_value.any? { |child| once_only?(child) }
+      else false
+      end
+    end
+    private_class_method :compiled_template, :compile, :once_only?
 
     # Normalize a views map so both "index" and "index.html.erb" styles work cleanly.
     def normalize_views(views_hash)
