@@ -145,4 +145,147 @@ class TemplateTest < Minitest::Test
   def test_partial_requires_a_context
     assert_raises(Rutilus::Error) { Rutilus::Template.render("<%= partial(:nav) %>") }
   end
+
+  # Record every SafeERB construction made while the block runs.
+  def compiled_sources
+    sources = []
+    Rutilus::Template::SafeERB.define_singleton_method(:new) do |source, **options|
+      sources << source
+      super(source, **options)
+    end
+    begin
+      yield
+    ensure
+      Rutilus::Template::SafeERB.singleton_class.send(:remove_method, :new)
+    end
+    sources
+  end
+
+  def test_repeated_renders_compile_once
+    Rutilus::Template.clear_cache!
+
+    sources = compiled_sources do
+      3.times { |i| assert_equal "<#{i}>", Rutilus::Template.render("<<%= i %>>", locals: { i: i }).gsub("&lt;", "<") }
+    end
+
+    assert_equal 1, sources.size
+    assert_equal 1, Rutilus::Template.cache_size
+
+    Rutilus::Template.clear_cache!
+    assert_equal 0, Rutilus::Template.cache_size
+  end
+
+  def test_locals_do_not_leak_between_renders_of_a_cached_template
+    template = "<%= defined?(a) ? a : '-' %>|<%= defined?(b) ? b : '-' %>"
+
+    assert_equal "1|-", Rutilus::Template.render(template, locals: { a: 1 })
+    assert_equal "-|2", Rutilus::Template.render(template, locals: { b: 2 })
+    assert_equal "-|-", Rutilus::Template.render(template)
+  end
+
+  def test_instance_variables_do_not_survive_a_render
+    template = "<% @count ||= 0; @count += 1 %><%= @count %>"
+
+    2.times { assert_equal "1", Rutilus::Template.render(template) }
+  end
+
+  def test_locals_may_use_internal_looking_names
+    names = %i[context _erbout _block render_with binding_for __rutilus_render__]
+    names.each do |name|
+      rendered = Rutilus::Template.render("[<%= #{name} %>]", locals: { name => "<#{name}>" })
+      assert_equal "[&lt;#{name}&gt;]", rendered
+    end
+  end
+
+  def test_cached_layout_yields_the_current_block
+    layout = "<main>\n<%- if true -%>\n<%= yield %>\n<%- end -%>\n</main>"
+
+    %w[first second].each do |body|
+      rendered = Rutilus::Template.render(layout) { Rutilus::Template.raw("<b>#{body}</b>") }
+      assert_equal "<main>\n<b>#{body}</b>\n</main>", rendered
+    end
+    assert_raises(LocalJumpError) { Rutilus::Template.render(layout) }
+  end
+
+  def test_cached_templates_keep_partials_and_helpers
+    app = Rutilus::App.new(
+      views: {
+        "page" => "<%= partial(:item, locals: { v: v }) %>|<%= raw(v) %>|<%= h(v) %>|<%= context.class %>",
+        "_item" => "<i><%= v %></i>"
+      }
+    )
+    app.get("/") { |c| c.erb(:page, locals: { v: c.req.query_param("v") }) }
+    runner = Rutilus::TestRunner.new(app)
+
+    assert_equal "<i>&lt;a&gt;</i>|<a>|&lt;a&gt;|Rutilus::Context", runner.get("/?v=<a>")[:body]
+    assert_equal "<i>&lt;b&gt;</i>|<b>|&lt;b&gt;|Rutilus::Context", runner.get("/?v=<b>")[:body]
+  end
+
+  def test_syntax_errors_are_not_cached
+    Rutilus::Template.clear_cache!
+
+    2.times { assert_raises(SyntaxError) { Rutilus::Template.render("<% if %>") } }
+    assert_equal 0, Rutilus::Template.cache_size
+  end
+
+  def test_return_in_a_template_raises
+    assert_raises(LocalJumpError) { Rutilus::Template.render("a<% return %>b") }
+  end
+
+  def test_backtraces_report_the_template_line
+    error = assert_raises(RuntimeError) { Rutilus::Template.render("one\n<% raise 'boom' %>") }
+
+    assert(error.backtrace.any? { |line| line.start_with?("(erb):2:") }, error.backtrace.first(3).join("\n"))
+  end
+
+  def test_mutating_the_source_does_not_corrupt_the_cache
+    source = +"before"
+    assert_equal "before", Rutilus::Template.render(source)
+
+    source.replace("after")
+    assert_equal "after", Rutilus::Template.render(source)
+    assert_equal "before", Rutilus::Template.render("before")
+  end
+
+  def test_source_encoding_is_part_of_the_cache_key
+    assert_equal Encoding::BINARY, Rutilus::Template.render("same".b).encoding
+    assert_equal Encoding::UTF_8, Rutilus::Template.render("same").encoding
+  end
+
+  def test_cache_is_bounded_and_evicts_the_least_recently_used
+    Rutilus::Template.clear_cache!
+    max = Rutilus::Template::DEFAULT_MAX_CACHE_SIZE
+
+    sources = compiled_sources do
+      Rutilus::Template.render("hot")
+      (max + 10).times do |i|
+        assert_equal "t#{i}", Rutilus::Template.render("t#{i}")
+        assert_equal "hot", Rutilus::Template.render("hot")
+      end
+      assert_equal "t0", Rutilus::Template.render("t0")
+    end
+
+    assert_equal max, Rutilus::Template.cache_size
+    assert_equal 1, sources.count("hot")
+    assert_equal 2, sources.count("t0")
+  ensure
+    Rutilus::Template.clear_cache!
+  end
+
+  def test_concurrent_rendering
+    Rutilus::Template.clear_cache!
+    templates = Array.new(20) { |i| "#{i}:<%= value %>" }
+
+    threads = Array.new(8) do |t|
+      Thread.new do
+        200.times.map do |n|
+          i = (t + n) % templates.size
+          Rutilus::Template.render(templates[i], locals: { value: "#{t}-#{n}" }) == "#{i}:#{t}-#{n}"
+        end.all?
+      end
+    end
+
+    assert threads.map(&:value).all?
+    assert_equal templates.size, Rutilus::Template.cache_size
+  end
 end

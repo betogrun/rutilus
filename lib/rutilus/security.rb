@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "uri"
-
 module Rutilus
   # Security helpers for safely handling untrusted request inputs.
   module Security
@@ -20,7 +18,7 @@ module Rutilus
 
       already_decoded = defined?(Router::DecodedParam) && untrusted_path.is_a?(Router::DecodedParam)
       should_decode = decode.nil? ? !already_decoded : decode
-      decoded = should_decode ? URI.decode_uri_component(raw) : raw
+      decoded = should_decode ? decode_percent_encoding(raw) : raw
       return nil if decoded.include?("\0") || decoded.include?("\\")
 
       segments = decoded.split("/", -1).reject(&:empty?)
@@ -34,6 +32,17 @@ module Rutilus
     rescue ArgumentError
       nil
     end
+
+    # Strict RFC 3986 percent-decoding with the semantics of
+    # `URI.decode_uri_component`, without loading `uri` (slow to boot on WASM).
+    # "+" stays "+", a malformed escape raises ArgumentError, and the resulting
+    # UTF-8 string is not scrubbed.
+    def decode_percent_encoding(value)
+      raise ArgumentError, "invalid %-encoding (#{value})" if value.match?(/%(?!\h\h)/)
+
+      value.b.gsub(/%\h\h/) { |escape| escape[1, 2].hex.chr }.force_encoding(Encoding::UTF_8)
+    end
+    private_class_method :decode_percent_encoding
   end
 
   # Built-in security middlewares designed to be zero-dependency and edge-safe.

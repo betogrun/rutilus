@@ -16,6 +16,14 @@ module Rutilus
     }.freeze
     HTML_ESCAPE_REGEX = /[&<>"']/
 
+    # Maximum number of compiled templates kept in memory. Bounds the growth
+    # caused by dynamically built inline templates.
+    DEFAULT_MAX_CACHE_SIZE = 256
+
+    # Compiled templates in least-recently-used order.
+    @cache = {}
+    @cache_mutex = Mutex.new
+
     # Marker subclass for HTML strings that have already been escaped or are
     # explicitly trusted by the caller.
     # `Template.escape` and `Template.raw` always return frozen instances so
@@ -65,16 +73,6 @@ module Rutilus
 
         Template.raw(Template.render(@context.resolve_partial(name), locals: locals, context: @context))
       end
-
-      def render_with(erb, &block)
-        erb.result(binding_for(&block))
-      end
-
-      private
-
-      def binding_for(&_block)
-        binding
-      end
     end
 
     module_function
@@ -96,9 +94,56 @@ module Rutilus
     # Render an ERB template string with auto-escaping enabled.
     # When rendering a layout, pass a block yielding the inner rendered HTML.
     def render(source, locals: {}, context: nil, &block)
-      erb = SafeERB.new(source.to_s, trim_mode: "-")
-      ViewContext.new(locals: locals, context: context).render_with(erb, &block)
+      compiled = compiled_template(source.to_s)
+      view = compiled.owner.new(locals: locals, context: context)
+      # Bound explicitly so that no local can shadow the compiled method.
+      output = compiled.bind_call(view, &block)
+      # A `return` inside a template would otherwise yield a silent blank page.
+      raise LocalJumpError, "unexpected return" unless output.is_a?(String)
+
+      output
     end
+
+    # Drop every compiled template.
+    def clear_cache!
+      @cache_mutex.synchronize { @cache.clear }
+    end
+
+    # Number of compiled templates currently cached.
+    def cache_size
+      @cache_mutex.synchronize { @cache.size }
+    end
+
+    # Fetch or build the compiled method for a template source. The lock is not
+    # held while rendering, so partials and layouts can re-enter safely.
+    def compiled_template(source)
+      # A private copy keeps later mutation by the caller away from the key.
+      source = source.dup.freeze unless source.frozen?
+      # Identical bytes in another encoding compile to a different template.
+      key = [source, source.encoding].freeze
+
+      @cache_mutex.synchronize do
+        # Reinserting on every hit keeps the Hash ordered by recency.
+        compiled = @cache.delete(key) || compile(source)
+        @cache[key] = compiled
+        @cache.shift while @cache.size > DEFAULT_MAX_CACHE_SIZE
+        compiled
+      end
+    end
+
+    # Compile a template into a method on its own ViewContext subclass. A
+    # SyntaxError propagates to the caller and nothing is cached.
+    def compile(source)
+      src = SafeERB.new(source, trim_mode: "-", eoutvar: "__rutilus_erbout__").src
+      # Open the method after the magic comments, which must stay on top.
+      code = src.sub(/^(?!#|$)/) { "def __rutilus_render__\n" } << "\nend\n"
+      scope = Class.new(ViewContext)
+      # Line -1 offsets the magic comment and the added `def`, so that "(erb):N"
+      # in a backtrace is the template line.
+      scope.class_eval(code, "(erb)", -1)
+      scope.instance_method(:__rutilus_render__)
+    end
+    private_class_method :compiled_template, :compile
 
     # Normalize a views map so both "index" and "index.html.erb" styles work cleanly.
     def normalize_views(views_hash)

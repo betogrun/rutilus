@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "uri"
 require_relative "test_helper"
 
 class SecurityTest < Minitest::Test
@@ -249,4 +250,38 @@ class SecurityTest < Minitest::Test
     assert_raises(ArgumentError) { Rutilus::Response.new(headers: { "X-\u212A" => "1" }) }
     assert_raises(ArgumentError) { Rutilus::Response.new.with_header("X-\u212A", "1") }
   end
+
+  def test_safe_path_percent_decoding
+    safe = ->(path) { Rutilus::Security.safe_path("p", path) }
+
+    assert_equal "p/café/€", safe.call("caf%C3%A9/%e2%82%AC")
+    assert_equal "p/a/b", safe.call("a%2Fb")
+    assert_equal "p/a+b c", safe.call("a+b%20c")
+    assert_equal "p/%2e%2e", safe.call("%252e%252e")
+    ["%2e%2e", "a%2F%2E%2E%2Fb", "a%00b", "a%5Cb", "%ZZ", "%2", "100%", "%%41", "%FF", "%C3", "a%FF/b", "\xFF"].each do |path|
+      assert_nil safe.call(path), path.inspect
+    end
+  end
+
+  # `URI.decode_uri_component` is the reference for the dependency-free decoder.
+  def test_percent_decoder_matches_uri
+    random = Random.new(1234)
+    alphabet = ["a", "+", "%", "2", "e", "F", "Z", "0", "5", "/", ".", "é", "%C3", "%A9", "%FF", "%00"]
+
+    2_000.times do
+      input = Array.new(random.rand(0..8)) { alphabet.sample(random: random) }.join
+      expected = outcome { URI.decode_uri_component(input) }
+      actual = outcome { Rutilus::Security.send(:decode_percent_encoding, input) }
+
+      assert_equal expected, actual, input.inspect
+    end
+  end
+
+  def outcome
+    value = yield
+    [value.bytes, value.encoding]
+  rescue ArgumentError => e
+    e.class
+  end
+  private :outcome
 end

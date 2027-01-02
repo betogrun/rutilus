@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "uri"
 require_relative "test_helper"
 
 class RequestTest < Minitest::Test
@@ -82,5 +83,31 @@ class RequestTest < Minitest::Test
 
     assert_equal({ "lone" => "\"", "ok" => "%zz", "bad" => "\uFFFD" }, req.cookies)
     assert_equal({}, request.cookies)
+  end
+
+  def test_query_percent_decoding
+    req = request(path: "/?u=caf%C3%A9+%e2%82%ac&plus=%2B&bad=%ZZ&pct=100%&short=%2&mixed=%%41&nul=%00&dbl=%252e&bin=%FF%C3")
+
+    assert_equal(
+      {
+        "u" => "café €", "plus" => "+", "bad" => "%ZZ", "pct" => "100%", "short" => "%2",
+        "mixed" => "%A", "nul" => "\0", "dbl" => "%2e", "bin" => "\uFFFD\uFFFD"
+      },
+      req.query
+    )
+  end
+
+  # `URI.decode_www_form_component` is the reference for the dependency-free decoder.
+  def test_query_decoder_matches_uri
+    random = Random.new(1234)
+    alphabet = ["a", "+", "%", "2", "B", "e", "F", "Z", "0", " ", "é", "\xFF", "%C3", "%A9", "%FF", "%00"]
+
+    2_000.times do
+      input = Array.new(random.rand(0..8)) { alphabet.sample(random: random) }.join
+      expected = URI.decode_www_form_component(input.scrub.gsub(/%(?!\h\h)/, "%25")).scrub
+      actual = Rutilus::Request.send(:decode_query_component, input)
+
+      assert_equal expected, actual, input.inspect
+    end
   end
 end
