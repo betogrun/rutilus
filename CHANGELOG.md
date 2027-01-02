@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added build-time prerendering: `App#prerender` declares pages (literal paths or a block, including in mounted sub-apps), and `bundle exec rutilus prerender [app.rb]` (`Rutilus::Prerenderer`) renders them on native CRuby into `public/`. Rendering is audited as read-only (writes, mutating SQL, and network `fetch` without `--allow-network` abort with `Rutilus::PrerenderError`), only `200` responses are written, and a manifest in `.rutilus/` lets later runs prune stale pages without touching hand-authored files.
+- Added automatic prerendering to `bundle exec rutilus build` for apps that declare pages, with `--no-prerender` and `--allow-network` flags.
 - Added `bundle exec rutilus server [app.rb]`, a zero-dependency native CRuby development server (`Rutilus::LocalServer`) with live reload and `public/` static files.
 - Added `Rutilus::RackAdapter` to run any Rutilus app on Rack servers.
 - Added `Rutilus::LocalEffects`, which executes KV, object storage, `fetch`, D1 (stubs or optional SQLite), and `parallel` effects locally.

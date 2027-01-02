@@ -16,6 +16,14 @@ module Rutilus
     SERVER_USAGE = "Usage: rutilus server [app.rb] [-p|--port PORT] [-H|--host HOST] " \
                    "[--reload|--no-reload] [--public-dir DIR] [--storage-dir DIR]"
 
+    PRERENDER_USAGE = "Usage: rutilus prerender [app.rb] [-o|--out DIR] [--allow-network] [--overwrite]"
+
+    # Tokens after which a bare `prerender` starts a statement.
+    STATEMENT_BOUNDARIES = %i[on_nl on_ignored_nl on_semicolon on_comment on_embdoc_end on_heredoc_end
+                              on_lbrace on_tlambeg].freeze
+    BLANK_TOKENS = %i[on_sp on_nl on_ignored_nl on_comment on_embdoc_beg on_embdoc on_embdoc_end].freeze
+    private_constant :STATEMENT_BOUNDARIES, :BLANK_TOKENS
+
     def initialize(cwd: Dir.pwd, stdout: $stdout, stderr: $stderr, runner: nil, server_runner: nil)
       @cwd = File.expand_path(cwd)
       @stdout = stdout
@@ -37,6 +45,8 @@ module Rutilus
         0
       when "new"
         run_new(args)
+      when "build"
+        run_build(args)
       when *WORKER_COMMANDS
         run_worker_command(command, args)
       when "typecheck"
@@ -47,6 +57,8 @@ module Rutilus
         run_routes(args)
       when "server"
         run_server(args)
+      when "prerender"
+        run_prerender(args)
       else
         @stderr.puts("Unknown command: #{command}")
         @stderr.puts("Run 'bundle exec rutilus help' for available commands.")
@@ -131,6 +143,18 @@ module Rutilus
       0
     end
 
+    # `build` also takes Rutilus flags, which are not forwarded to `cf build`.
+    def run_build(args)
+      flags, forwarded = args.partition { |arg| %w[--no-prerender --allow-network].include?(arg) }
+      skip = flags.include?("--no-prerender") || forwarded.include?("-h") || forwarded.include?("--help")
+
+      run_worker_command("build", forwarded) do |dir|
+        skip ? 0 : prerender_for_build(dir, allow_network: flags.include?("--allow-network"))
+      end
+    end
+
+    # Yields the Worker directory before preparing the runtime. A non-zero block
+    # result aborts the command.
     def run_worker_command(command, args)
       dir = detect_worker_dir
       unless dir
@@ -142,6 +166,9 @@ module Rutilus
         @stderr.puts("Missing node_modules in #{dir}. Run 'npm install' there first.")
         return 1
       end
+
+      status = block_given? ? yield(dir) : 0
+      return status unless status.zero?
 
       RuntimeBuilder.prepare!(dir)
       @runner.call(dir, ["npx", "cf", command, *args])
@@ -200,6 +227,134 @@ module Rutilus
     rescue StandardError, ScriptError => e
       @stderr.puts("Could not load routes: #{e.message} (#{e.class})")
       1
+    end
+
+    def run_prerender(args)
+      out = nil
+      allow_network = false
+      overwrite = false
+      positional = []
+
+      while (arg = args.shift)
+        case arg
+        when "-h", "--help"
+          @stdout.puts(PRERENDER_USAGE)
+          return 0
+        when "--allow-network"
+          allow_network = true
+        when "--overwrite"
+          overwrite = true
+        when "-o", "--out"
+          out = args.shift
+          return prerender_usage_error("Missing value for #{arg}") if out.nil? || out.empty? || out.start_with?("-")
+        when /\A-/
+          return prerender_usage_error("Unknown option for 'prerender': #{arg}")
+        else
+          positional << arg
+        end
+      end
+
+      return prerender_usage_error("Too many arguments for 'prerender'") if positional.length > 1
+
+      path = File.expand_path(positional.first || "app.rb", @cwd)
+      unless File.file?(path)
+        @stderr.puts("App file not found: #{path}")
+        return 1
+      end
+
+      prerender_app(path, base: @cwd, out: out && File.expand_path(out, @cwd),
+                          allow_network: allow_network, overwrite: overwrite)
+    end
+
+    def prerender_usage_error(message)
+      @stderr.puts(message)
+      @stderr.puts(PRERENDER_USAGE)
+      1
+    end
+
+    # Apps that never call `prerender` are not loaded, so that building them
+    # does not depend on being able to evaluate them on native CRuby.
+    def prerender_for_build(dir, allow_network:)
+      path = File.join(dir, "app.rb")
+      return 0 unless File.file?(path)
+
+      manifest = File.join(@cwd, ".rutilus", "prerender-manifest.json")
+      sources = [path, *RuntimeBuilder.discover_app_files(dir).map { |file| File.join(dir, file) }]
+      return 0 unless File.file?(manifest) || sources.any? { |file| calls_prerender?(file) }
+
+      status = prerender_app(path, base: dir, allow_network: allow_network, quiet_when_undeclared: true)
+      @stderr.puts("Build aborted. Pass --no-prerender to build without prerendering.") unless status.zero?
+      status
+    end
+
+    # Whether the source calls a method named `prerender`. Comments, strings,
+    # symbols and method definitions do not count. A file that does not parse is
+    # loaded if it mentions the word, so that its error is reported.
+    def calls_prerender?(file)
+      require "ripper"
+      source = File.read(file, encoding: "UTF-8")
+      lexer = Ripper::Lexer.new(source)
+      tokens = lexer.lex
+      return source.b.include?("prerender") if lexer.error?
+
+      tokens.each_with_index.any? do |(_, event, token), index|
+        event == :on_ident && token == "prerender" && call_position?(tokens, index)
+      end
+    end
+
+    def call_position?(tokens, index)
+      before = tokens.first(index)
+      previous = before.reverse_each.find { |_, event| !BLANK_TOKENS.include?(event) }
+      return true if previous && (previous[1] == :on_period || ["&.", "::"].include?(previous[2]))
+
+      previous = before.reverse_each.find { |_, event| event != :on_sp }
+      starts = !previous || STATEMENT_BOUNDARIES.include?(previous[1]) ||
+               ["do", "then", "else", "|"].include?(previous[2])
+      following = tokens.drop(index + 1).find { |_, event| event != :on_sp }
+      starts && following&.fetch(2) != "="
+    end
+
+    def prerender_app(path, base:, out: nil, allow_network: false, overwrite: false, quiet_when_undeclared: false)
+      app = load_app(path, base: base)
+      unless app
+        @stderr.puts("No Rutilus::App found in #{path}. Make it the last expression or assign it to APP.")
+        return 1
+      end
+
+      root = File.dirname(path)
+      output_dir = out || File.join(root, "public")
+      # `.rutilus/` stays in the project, wherever the pages are written.
+      prerenderer = Prerenderer.new(app, output_dir: output_dir, root: @cwd, allow_network: allow_network,
+                                         overwrite: overwrite)
+      unless app.prerender?
+        @stdout.puts("No prerender routes declared.") unless quiet_when_undeclared
+        # Still remove pages left over from when some were declared.
+        return 0 unless prerenderer.previous_output?
+      end
+
+      result = Rutilus.with_load_path(root) { Dir.chdir(base) { prerenderer.run } }
+      print_prerender(result, base)
+      0
+    rescue PrerenderError => e
+      @stderr.puts(e.message)
+      1
+    rescue StandardError, ScriptError => e
+      @stderr.puts("Could not prerender: #{e.message} (#{e.class})")
+      1
+    end
+
+    def print_prerender(result, base)
+      directory = result.output_dir.delete_prefix(File.join(base, ""))
+      result.files.each do |file|
+        noun = file[:effects] == 1 ? "effect" : "effects"
+        @stdout.puts("#{file[:route]} -> #{File.join(directory, file[:file])} " \
+                     "(#{file[:bytes]} bytes, #{file[:effects]} #{noun})")
+      end
+      result.removed.each { |file| @stdout.puts("Removed stale #{File.join(directory, file)}") }
+      result.kept.each { |file| @stdout.puts("Kept edited #{File.join(directory, file)} (no longer prerendered)") }
+
+      noun = result.files.size == 1 ? "page" : "pages"
+      @stdout.puts("Prerendered #{result.files.size} #{noun} in #{result.duration_ms} ms")
     end
 
     def run_server(args)
@@ -274,11 +429,11 @@ module Rutilus
     # Evaluate the app file and return its app: the value of the last expression
     # (as the Worker host expects), or else the APP constant. Unlike `load`, this
     # keeps the value; unlike `eval`, `require_relative` and `__dir__` work.
-    def load_app(path)
+    def load_app(path, base: @cwd)
       require_relative "../rutilus"
 
       result = Rutilus.with_load_path(File.dirname(path)) do
-        Dir.chdir(@cwd) { RubyVM::InstructionSequence.compile_file(path).eval }
+        Dir.chdir(base) { RubyVM::InstructionSequence.compile_file(path).eval }
       end
       [result, defined?(::APP) ? ::APP : nil].find { |candidate| candidate.is_a?(Rutilus::App) }
     end
@@ -325,8 +480,13 @@ module Rutilus
           server [app.rb]   Run the app on native CRuby with live reload
                             (-p PORT, -H HOST, --no-reload,
                             --public-dir DIR, --storage-dir DIR)
+          prerender [app.rb]
+                            Render app.prerender pages to static files
+                            (-o DIR, --allow-network, --overwrite)
           dev [args...]     Start the local Cloudflare Workers dev server (cf dev)
-          build [args...]   Build the Worker bundle for production (cf build)
+          build [args...]   Build the Worker bundle for production (cf build),
+                            prerendering first when app.rb declares pages
+                            (--no-prerender, --allow-network)
           deploy [args...]  Deploy the Worker to Cloudflare (cf deploy)
           test [args...]    Run native CRuby unit tests (rake test)
           typecheck         Run TypeScript type checking on the Worker host

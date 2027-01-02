@@ -26,11 +26,16 @@ module Rutilus
     end
     private_constant :MountedHandler, :ScopedMiddleware
 
+    # One `prerender` declaration: a literal `path` or a `block` returning paths,
+    # both relative to `prefix` (the mount point, empty for this app).
+    PrerenderEntry = Data.define(:prefix, :path, :block)
+
     attr_reader :views
 
     def initialize(views: nil)
       @router = Router.new
       @middlewares = []
+      @prerender_entries = []
       @not_found_handler = ->(c) { c.not_found }
       @method_not_allowed_handler = lambda do |c, allowed|
         c.text("Method Not Allowed", status: 405, headers: { "allow" => allowed.join(", ") })
@@ -80,6 +85,52 @@ module Rutilus
       @router.routes.map { |r| { method: r.method, pattern: r.pattern } }
     end
 
+    # Declare pages to render to static files at build time with
+    # `rutilus prerender` (and automatically by `rutilus build`).
+    #
+    #   app.prerender "/", "/about", "/sitemap.xml"
+    #   app.prerender { %w[intro effects].map { |slug| "/docs/#{slug}" } }
+    #
+    # Literal paths must be concrete; `:param` and `*wildcard` patterns are
+    # rejected. A block returns the paths to render and runs only while
+    # prerendering, never on the Worker. A block that takes an argument receives
+    # the read-only effect executor, to list pages from stored data:
+    #
+    #   app.prerender do |effects|
+    #     rows = effects.call(Rutilus::Effect.d1_all(binding: :DB, sql: "SELECT slug FROM posts"))
+    #     rows.map { |row| "/posts/#{row["slug"]}" }
+    #   end
+    #
+    # In a mounted sub-app, paths are relative to the mount prefix. As with
+    # routes, declare them before calling `route`.
+    def prerender(*paths, &block)
+      raise ArgumentError, "prerender requires paths or a block" if paths.empty? && !block
+
+      paths.each do |path|
+        @prerender_entries << PrerenderEntry.new(prefix: "", path: normalize_prerender_path(path), block: nil)
+      end
+      @prerender_entries << PrerenderEntry.new(prefix: "", path: nil, block: block) if block
+      self
+    end
+
+    # Prerender declarations, including those of mounted sub-apps.
+    def prerender_entries
+      @prerender_entries.dup
+    end
+
+    def prerender?
+      !@prerender_entries.empty?
+    end
+
+    # The deduplicated paths to prerender, in declaration order, without trailing
+    # slashes. `effects:` is passed to blocks that take an argument.
+    def resolve_prerender_paths(effects: nil)
+      @prerender_entries.flat_map do |entry|
+        paths = entry.block ? prerender_block_paths(entry.block, effects) : [entry.path]
+        paths.map { |path| join_prerender_path(entry.prefix, path) }
+      end.uniq
+    end
+
     # Mount routes from another Rutilus::App under a path prefix.
     #
     # Mounted routes run inside the sub-app's middleware chain, nested within this
@@ -92,6 +143,10 @@ module Rutilus
       sub_app.router.routes.each do |r|
         joined = r.pattern == "/" ? (clean_prefix.empty? ? "/" : clean_prefix) : "#{clean_prefix}#{r.pattern}"
         @router.add(r.method, joined, MountedHandler.new(app: sub_app, handler: r.handler, depth: depth))
+      end
+      mount_prefix = clean_prefix.empty? ? "" : Router.normalize_path(clean_prefix)
+      sub_app.prerender_entries.each do |entry|
+        @prerender_entries << entry.with(prefix: "#{mount_prefix}#{entry.prefix}")
       end
       self
     end
@@ -187,6 +242,39 @@ module Rutilus
     end
 
     private
+
+    def normalize_prerender_path(path)
+      unless path.is_a?(String) && path.start_with?("/")
+        raise ArgumentError, "Prerender paths must be Strings starting with '/', got #{path.inspect}"
+      end
+
+      reject_prerender_pattern(path)
+      path.sub(%r{(?<=[^/])/+\z}, "")
+    end
+
+    def reject_prerender_pattern(path)
+      return unless path.split("/").any? { |segment| segment.start_with?(":", "*") }
+
+      raise ArgumentError, "Prerender paths must be concrete, got the pattern #{path.inspect}"
+    end
+
+    def prerender_block_paths(block, effects)
+      if !block.arity.zero? && effects.nil?
+        raise ArgumentError, "This prerender block takes an argument: pass effects: to resolve_prerender_paths"
+      end
+
+      paths = block.arity.zero? ? block.call : block.call(effects)
+      raise ArgumentError, "A prerender block must return an Array of paths, got nil" if paths.nil?
+
+      Array(paths).map { |path| normalize_prerender_path(path) }
+    end
+
+    def join_prerender_path(prefix, path)
+      return path if prefix.empty?
+
+      reject_prerender_pattern(prefix)
+      path == "/" ? prefix : "#{prefix}#{path}"
+    end
 
     def allocate_fiber_id
       @next_fiber_id += 1

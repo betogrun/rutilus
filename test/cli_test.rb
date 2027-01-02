@@ -358,4 +358,173 @@ class CLITest < Minitest::Test
     assert_includes out.string, "Usage: rutilus server"
     assert_includes out.string, "server [app.rb]"
   end
+
+  PRERENDER_APP = <<~APP_RB
+    require "rutilus"
+    app = Rutilus::App.new
+    app.get("/") { |c| c.html("home") }
+    app.prerender "/"
+    app.itself
+  APP_RB
+
+  def run_cli(dir, *args, runner: nil)
+    out = StringIO.new
+    err = StringIO.new
+    code = Rutilus::CLI.new(cwd: dir, stdout: out, stderr: err, runner: runner).run(args)
+    [code, out.string, err.string]
+  end
+
+  def worker_project(dir, app)
+    File.write(File.join(dir, "package.json"), "{}")
+    File.write(File.join(dir, "cloudflare.config.ts"), "export default {};")
+    File.write(File.join(dir, "app.rb"), app)
+    FileUtils.mkdir_p(File.join(dir, "node_modules"))
+  end
+
+  def test_prerender_writes_pages_and_honors_out
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "app.rb"), PRERENDER_APP)
+
+      code, out, err = run_cli(dir, "prerender")
+      assert_equal 0, code, err
+      assert_includes out, "/ -> public/index.html (4 bytes, 0 effects)"
+      assert_match(/Prerendered 1 page in \d+ ms/, out)
+      assert_equal "home", File.read(File.join(dir, "public", "index.html"))
+
+      %w[--out -o].each_with_index do |flag, index|
+        code, _out, err = run_cli(dir, "prerender", "app.rb", flag, "dist#{index}", "--allow-network", "--overwrite")
+        assert_equal 0, code, err
+        assert File.file?(File.join(dir, "dist#{index}", "index.html"))
+      end
+    end
+  end
+
+  def test_prerender_without_declarations_prunes_earlier_output
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "app.rb"), "Rutilus::App.new\n")
+
+      code, out, = run_cli(dir, "prerender")
+      assert_equal [0, "No prerender routes declared.\n"], [code, out]
+      assert_equal ["app.rb"], Dir.children(dir)
+
+      File.write(File.join(dir, "app.rb"), PRERENDER_APP)
+      run_cli(dir, "prerender")
+      File.write(File.join(dir, "app.rb"), "Rutilus::App.new\n")
+
+      code, out, = run_cli(dir, "prerender")
+      assert_equal 0, code
+      assert_includes out, "Removed stale public/index.html"
+      refute File.exist?(File.join(dir, "public", "index.html"))
+    end
+  end
+
+  def test_prerender_reports_errors_and_invalid_arguments
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "missing_page.rb"), "app = Rutilus::App.new\napp.prerender '/nope'\n")
+      File.write(File.join(dir, "broken.rb"), "def (\n")
+      File.write(File.join(dir, "none.rb"), "Object.new\n")
+
+      {
+        ["missing_page.rb"] => "returned HTTP 404",
+        ["broken.rb"] => "SyntaxError",
+        ["none.rb"] => "No Rutilus::App found",
+        [] => "App file not found",
+        ["--bogus"] => "Unknown option",
+        ["--out"] => "Missing value",
+        ["-o", "--overwrite"] => "Missing value",
+        ["a.rb", "b.rb"] => "Too many arguments"
+      }.each do |args, message|
+        code, _out, err = run_cli(dir, "prerender", *args)
+        assert_equal 1, code, args.inspect
+        assert_includes err, message
+      end
+      assert_includes run_cli(dir, "prerender", "--help")[1], "Usage: rutilus prerender"
+      assert_includes run_cli(dir, "help")[1], "prerender [app.rb]"
+    end
+  end
+
+  def test_build_prerenders_before_cf_and_strips_its_flags
+    Dir.mktmpdir do |dir|
+      worker_project(dir, PRERENDER_APP)
+      calls = []
+      runner = lambda do |_target, cmd|
+        calls << [cmd, File.file?(File.join(dir, "public", "index.html"))]
+        0
+      end
+
+      code, _out, err = run_cli(dir, "build", "--no-prerender", runner: runner)
+      assert_equal 0, code, err
+      code, _out, err = run_cli(dir, "build", "--allow-network", "--x", runner: runner)
+      assert_equal 0, code, err
+
+      assert_equal [[%w[npx cf build], false], [%w[npx cf build --x], true]], calls
+    end
+  end
+
+  def test_build_aborts_when_prerendering_fails
+    Dir.mktmpdir do |dir|
+      worker_project(dir, "app = Rutilus::App.new\napp.prerender '/nope'\n")
+      calls = []
+
+      code, _out, err = run_cli(dir, "build", runner: ->(*call) { calls << call })
+
+      assert_equal 1, code
+      assert_includes err, "--no-prerender"
+      assert_empty calls
+    end
+  end
+
+  def test_build_does_not_evaluate_apps_without_prerender
+    Dir.mktmpdir do |dir|
+      worker_project(dir, "raise 'only loadable on the Worker'\n")
+
+      code, _out, err = run_cli(dir, "build", runner: ->(*) { 0 })
+
+      assert_equal 0, code, err
+      refute Dir.exist?(File.join(dir, "public"))
+    end
+  end
+
+  def test_build_does_not_evaluate_apps_that_only_mention_prerender
+    Dir.mktmpdir do |dir|
+      worker_project(dir, <<~APP_RB)
+        raise 'only loadable on the Worker'
+        # prerender
+        app.get("/prerender") { |c| c.text("prerender \#{:prerender}") }
+        def prerender; end
+        prerender = { prerender: :prerender }
+      APP_RB
+
+      code, _out, err = run_cli(dir, "build", runner: ->(*) { 0 })
+
+      assert_equal 0, code, err
+    end
+  end
+
+  def test_build_detects_prerender_calls
+    ["app.prerender '/nope'", "app\n  .prerender '/nope'", "app.\n  prerender '/nope'",
+     "app&.prerender('/nope')", "app.instance_eval do\n  # pages\n  prerender '/nope'\nend",
+     "app.tap { prerender '/nope' }"].each do |call|
+      Dir.mktmpdir do |dir|
+        worker_project(dir, "app = Rutilus::App.new\n#{call}\napp.itself\n")
+
+        code, _out, err = run_cli(dir, "build", runner: ->(*) { 0 })
+
+        assert_equal 1, code, call
+        assert_includes err, "--no-prerender"
+      end
+    end
+  end
+
+  def test_out_does_not_move_the_project_state
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "app.rb"), PRERENDER_APP)
+
+      code, _out, err = run_cli(dir, "prerender", "--out", "dist/site")
+
+      assert_equal 0, code, err
+      assert File.file?(File.join(dir, ".rutilus", "prerender-manifest.json"))
+      refute Dir.exist?(File.join(dir, "dist", ".rutilus"))
+    end
+  end
 end
